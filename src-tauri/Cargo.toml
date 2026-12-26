@@ -1,6 +1,6 @@
 [package]
 name = "elecxterm"
-version = "0.0.25"
+version = "1.0.0"
 description = "Next-generation terminal multiplexer for the elecxzy ecosystem"
 authors = ["elecxzy project"]
 edition = "2024"

@@ -18,12 +18,6 @@
   <img src="./docs/screenshots/main-dark.png" width="900" alt="elecxterm のメイン画面（ダークテーマ）。3 分割したタブで開発サーバー・git・テストを並べ、裏のタブのビルド完了を通知している">
 </p>
 
-> [!WARNING]
-> **🚧 Pre-release (Alpha) / 開発中（アルファ版）**
->
-> 本ソフトウェアは開発初期のプレリリース版です。すべての機能が完全に動作する状態ではなく、挙動が不安定な場合があります。
-> This software is in an early alpha stage. Features are under active development and may be incomplete or unstable.
-
 ## 目次
 
 - [ハイライト](#-ハイライト)
@@ -112,7 +106,7 @@
 | `elecxterm.exe` | 実行ファイル（インストール不要） |
 
 > [!NOTE]
-> Windows SmartScreen の警告が出た場合は「詳細情報」→「実行」で進んでください。コードサイニング証明書が未設定のアルファ版のためです。
+> Windows SmartScreen の警告が出た場合は「詳細情報」→「実行」で進んでください。コードサイニング証明書が未設定のためです。
 
 **動作環境**: Windows 10 / 11（Mica 背景は Windows 11 のみ）。PowerShell 7 の利用を推奨します（`winget install Microsoft.PowerShell`）。
 
@@ -251,7 +245,7 @@ e2e テスト（`e2e/`）は開発サーバーを自動で起動し、ブラウ�
 2. **タグを付ける前に `npm run tauri build` を通します。** npm の `@tauri-apps/*` と Rust の Tauri クレートのメジャー・マイナーバージョンがずれていると、`tauri build`（とリリース CI）が失敗します。`cargo test` ではこの不一致を検出できません。
 3. `vX.Y.Z` タグを push すると、GitHub Actions がテストとバージョンの一致確認を行い、ビルドしてリリースを作成します。
 
-コミットメッセージは英語と日本語を ` / ` で併記します（例: `chore: bump version to 0.0.x / バージョンを 0.0.x に更新`）。
+コミットメッセージは英語と日本語を ` / ` で併記します（例: `chore: bump version to 1.0.x / バージョンを 1.0.x に更新`）。
 
 ### 依存関係の更新
 
