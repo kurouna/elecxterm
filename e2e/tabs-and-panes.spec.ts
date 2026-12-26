@@ -9,6 +9,7 @@ import {
   ptyLog,
   runCommand,
   screenText,
+  stored,
   tabs,
   visiblePanes,
   waitForPrompt,
@@ -317,8 +318,8 @@ test.describe("panes", () => {
     await page.keyboard.press("Control+Shift+T");
     const before = await allPaneIds(page);
     expect(before).toHaveLength(4);
-    // 保存はデバウンスされるので少し待つ
-    await page.waitForTimeout(900);
+    // 保存はデバウンスされる
+    await expect.poll(async () => JSON.stringify((await stored(page, "tabs")) ?? "").match(/"type":"pane"/g)?.length).toBe(4);
 
     await page.reload();
     await expect(tabs(page)).toHaveCount(2);

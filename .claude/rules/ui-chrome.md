@@ -45,10 +45,15 @@ while searching. `Prompt.tsx` is rename only. All but the overview share `Overla
 which owns Esc, the Tab trap and the initial focus — don't add key listeners per dialog. It listens in
 the bubble phase, so a component inside can claim a key with `preventDefault`.
 
+What opens and closes inside `AnimatePresence` takes its `key` from `useOpenCount(open)` (`ui.tsx`). With a
+fixed key, opening it again during its closing animation reuses the half-closed element: it stays squashed
+out of sight, and focus and selection are not set up again, so keys leak into the shell. Clean up when
+`useIsPresent()` turns false, not on unmount, which comes after the new one is already open.
+
 A pane never auto-focuses while an overlay is open — keystrokes would leak into the shell.
 
 The window chrome never keeps the keyboard: `returnFocus` in `App.tsx` runs after every click and gives
-focus back to the active terminal unless an overlay, a menu or a text field has it. Tab menus report
+focus back to the active terminal unless an overlay, a menu, a text field or the find bar has it. Tab menus report
 through `onMenuOpenChange`. In a menu, a row of buttons (`data-menu-row`) is one step for Up/Down.
 
 ## Theming

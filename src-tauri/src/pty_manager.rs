@@ -31,14 +31,19 @@ const NO_SHELL_INTEGRATION_ENV: &str = "ELECXTERM_NO_SHELL_INTEGRATION";
 /// `$LASTEXITCODE` はコマンドレットが失敗しても前の外部コマンドの値のまま残るので、`$Error` に新しい
 /// エラーが積まれていれば（＝コマンドレットの失敗なら）使わずに 1 とする。
 /// 元の prompt も `$?` を見る（失敗を色で示すなど）ので、呼ぶ直前に失敗の状態へ戻しておく。
+/// プロファイルの Set-StrictMode はここにも及ぶ。未定義の変数（最初の外部コマンドまでの `$LASTEXITCODE`）や
+/// 無いプロパティ（`$Error` には ErrorRecord でないものも積まれる）を読むと、プロンプトごと失敗する。
 const PWSH_INTEGRATION_SCRIPT: &str = r#"
+$global:__elecxtermError = $null
 $global:__elecxtermPrompt = $function:prompt
 function global:prompt {
   $ok = $?
   $err = if ($global:Error.Count) { $global:Error[0] }
   $cmdletFailed = $null -ne $err -and -not [object]::ReferenceEquals($err, $global:__elecxtermError) -and
-    $err.FullyQualifiedErrorId -notmatch '^(NativeCommandError|ProgramExitedWithNonZeroCode)'
-  $code = if ($ok) { 0 } elseif ($global:LASTEXITCODE -and -not $cmdletFailed) { $global:LASTEXITCODE } else { 1 }
+    -not ($err -is [System.Management.Automation.ErrorRecord] -and
+      $err.FullyQualifiedErrorId -match '^(NativeCommandError|ProgramExitedWithNonZeroCode)')
+  $last = if (Test-Path variable:global:LASTEXITCODE) { $global:LASTEXITCODE }
+  $code = if ($ok) { 0 } elseif ($last -and -not $cmdletFailed) { $last } else { 1 }
   if (-not $ok) { Write-Error 'failed' -ErrorAction Ignore }
   $out = & $global:__elecxtermPrompt
   $global:__elecxtermError = if ($global:Error.Count) { $global:Error[0] }
@@ -75,6 +80,11 @@ impl PtyInstance {
     /// 子プロセスを止めて片付ける。ClosePseudoConsole（master の drop）は出力が掃けるまで
     /// ブロックしうるため、blocking スレッドから呼ぶ。
     fn shut_down(self: Arc<Self>) {
+        // 書き込みの途中などで他にも持ち主がいれば drop はまだ起きないので、待たずに止める
+        self.stop();
+    }
+
+    fn stop(&self) {
         // 流量制御で止まっている読み取りスレッドを動かす
         self.flow.close();
         // 既に終了していれば kill は失敗するが、その場合は何もする必要がない
@@ -82,12 +92,31 @@ impl PtyInstance {
     }
 }
 
+/// アプリの終了など、`shut_down` を通らずに手放されたときも、読み取りスレッドを待たせたままにしない
+impl Drop for PtyInstance {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// PTYマネージャー: 複数のPTYインスタンスを非同期管理
 pub struct PtyManager {
+    max_instances: usize,
     // スレッドセーフなマップ。個別のキー操作で全体がロックされない
     instances: DashMap<String, Arc<PtyInstance>>,
+    /// 起動の途中で、まだ `instances` に無い PTY の数
+    starting: AtomicUsize,
     /// `destroy_all` のたびに進む番号。起動の途中で読み直されたことを知るため
     epoch: AtomicUsize,
+}
+
+/// 起動中の 1 つ分。成功・失敗・中断のどれで抜けても数を戻す
+struct Starting<'a>(&'a AtomicUsize);
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -108,8 +137,14 @@ pub struct PtyResizeOptions {
 
 impl PtyManager {
     pub fn new() -> Self {
+        Self::with_limit(MAX_INSTANCES)
+    }
+
+    fn with_limit(max_instances: usize) -> Self {
         PtyManager {
+            max_instances,
             instances: DashMap::new(),
+            starting: AtomicUsize::new(0),
             epoch: AtomicUsize::new(0),
         }
     }
@@ -129,8 +164,11 @@ impl PtyManager {
         if self.instances.contains_key(&options.id) {
             self.destroy_pty(&options.id).await?;
         }
-        if self.instances.len() >= MAX_INSTANCES {
-            return Err(PtyError::TooManyInstances(MAX_INSTANCES));
+        // 先に数えてから確かめるので、同時に呼ばれても上限を超えない
+        let others = self.starting.fetch_add(1, Ordering::SeqCst);
+        let _starting = Starting(&self.starting);
+        if self.instances.len() + others >= self.max_instances {
+            return Err(PtyError::TooManyInstances(self.max_instances));
         }
 
         let rows = options.rows.unwrap_or(24).max(1);
@@ -345,14 +383,14 @@ fn build_command(shell: &str, cwd: Option<&str>) -> CommandBuilder {
         }
     } else if is_shell(shell, "pwsh") || is_shell(shell, "powershell") {
         // -EncodedCommand は UTF-16LE の Base64。引用符のエスケープ問題を避けられる
-        let utf16: Vec<u8> = PWSH_INTEGRATION_SCRIPT
-            .encode_utf16()
-            .flat_map(|unit| unit.to_le_bytes())
-            .collect();
-        let encoded = base64_encode(&utf16);
-        cmd.args(["-NoLogo", "-NoExit", "-EncodedCommand", encoded.as_str()]);
+        cmd.args(["-NoLogo", "-NoExit", "-EncodedCommand", encode_script(PWSH_INTEGRATION_SCRIPT).as_str()]);
     }
     cmd
+}
+
+fn encode_script(script: &str) -> String {
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|unit| unit.to_le_bytes()).collect();
+    base64_encode(&utf16)
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
@@ -409,11 +447,16 @@ mod tests {
     /// 端末環境に依存するので通常は実行しない（`cargo test -- --ignored` で実行）。
     #[cfg(windows)]
     fn run_shell(shell: &str, input: &str) -> String {
+        run_command(build_command(shell, None), input)
+    }
+
+    #[cfg(windows)]
+    fn run_command(command: CommandBuilder, input: &str) -> String {
         use std::sync::mpsc;
         let pair = NativePtySystem::default()
             .openpty(PtySize { rows: 30, cols: 120, pixel_width: 0, pixel_height: 0 })
             .expect("openpty");
-        let mut child = pair.slave.spawn_command(build_command(shell, None)).expect("spawn");
+        let mut child = pair.slave.spawn_command(command).expect("spawn");
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().expect("reader");
         let mut writer = pair.master.take_writer().expect("writer");
@@ -640,13 +683,90 @@ mod tests {
     fn powershell_does_not_report_a_stale_exit_code() {
         for shell in ["powershell.exe", powershell()] {
             let out = run_shell(shell, "cmd /c exit 3\rGet-Item C:\\no-such-file\rcmd /c exit 4\rcmd /c exit 4\rexit\r");
-            let codes: Vec<&str> = out
-                .split("\x1b]133;D;")
-                .skip(1)
-                .map(|rest| rest.split('\x1b').next().unwrap_or_default())
-                .collect();
-            assert_eq!(codes, ["0", "3", "1", "4", "4"], "{shell}: {out:?}");
+            assert_eq!(exit_codes(&out), ["0", "3", "1", "4", "4"], "{shell}: {out:?}");
         }
+    }
+
+    /// 出力に含まれる終了コードの通知（OSC 133;D）を順に取り出す
+    #[cfg(windows)]
+    fn exit_codes(out: &str) -> Vec<&str> {
+        out.split("\x1b]133;D;").skip(1).map(|rest| rest.split('\x1b').next().unwrap_or_default()).collect()
+    }
+
+    /// プロファイルで Set-StrictMode を有効にしていても、未定義の変数や無いプロパティで失敗しないこと
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn powershell_integration_works_in_strict_mode() {
+        for shell in ["powershell.exe", powershell()] {
+            // プロファイルの代わり: 厳格にし、エラーも 1 つ残しておく
+            let profile = "Set-StrictMode -Version Latest\nWrite-Error 'from the profile' -ErrorAction SilentlyContinue\n";
+            let script = encode_script(&format!("{profile}{PWSH_INTEGRATION_SCRIPT}"));
+            let mut command = CommandBuilder::new(shell);
+            command.args(["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand", script.as_str()]);
+            let out = run_command(
+                command,
+                "Get-Item C:\\no-such-file\rGet-Item C:\\no-such-file -ErrorAction Stop\rcmd /c exit 3\r\"strict=$(@($Error | ? { $_ -is [Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -match 'Undefined|Strict' }).Count)\"\rexit\r",
+            );
+            assert_eq!(exit_codes(&out), ["0", "1", "1", "3", "0"], "{shell}: {out:?}");
+            assert!(out.contains("strict=0"), "{shell}: the prompt left errors: {out:?}");
+        }
+    }
+
+    /// どの経路で手放されても、待っている読み取りスレッドとシェルを残さないこと
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn dropping_the_manager_releases_a_waiting_reader() {
+        use std::time::Duration;
+        let manager = PtyManager::new();
+        let held = Arc::new(());
+        let reader_alive = Arc::downgrade(&held);
+        let channel = Channel::new(move |_| {
+            let _ = &held;
+            Ok(())
+        });
+        create_cmd(&manager, "p", channel, |_| {}).expect("create");
+        let input = "\x1b[1;1Rfor /l %i in (1,1,60000) do @echo %i aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r";
+        std::thread::sleep(Duration::from_millis(800));
+        tauri::async_runtime::block_on(manager.write_to_pty("p", input.into())).unwrap();
+        // 誰も受け取りを知らせないので、読み取りはやがて待ちに入る
+        let flow = Arc::clone(&manager.instances.get("p").unwrap().flow);
+        for _ in 0..100 {
+            if flow.is_waiting() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(flow.is_waiting(), "the reader never had to wait; the test proves nothing");
+        drop(manager);
+        for _ in 0..30 {
+            if reader_alive.strong_count() == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the reader is still waiting");
+    }
+
+    /// 同時に作っても、上限を超えて起動しないこと
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn shells_that_are_starting_count_toward_the_limit() {
+        let manager = PtyManager::with_limit(1);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut first = std::pin::pin!(manager.create_pty(cmd_options("a"), Channel::new(|_| Ok(())), |_| {}));
+        assert!(first.as_mut().poll(&mut context).is_pending());
+        let second = create_cmd(&manager, "b", Channel::new(|_| Ok(())), |_| {});
+        assert!(matches!(second, Err(PtyError::TooManyInstances(1))), "{second:?}");
+        // 起動に失敗したり終えたりした分は、数えたままにしない
+        assert!(tauri::async_runtime::block_on(first).is_ok());
+        tauri::async_runtime::block_on(manager.destroy_pty("a")).unwrap();
+        let broken = PtyCreateOptions { shell: Some("no-such-shell.exe".into()), ..cmd_options("c") };
+        assert!(tauri::async_runtime::block_on(manager.create_pty(broken, Channel::new(|_| Ok(())), |_| {})).is_err());
+        assert!(create_cmd(&manager, "d", Channel::new(|_| Ok(())), |_| {}).is_ok());
+        tauri::async_runtime::block_on(manager.destroy_pty("d")).unwrap();
     }
 
     #[cfg(windows)]

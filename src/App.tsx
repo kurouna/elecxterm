@@ -134,7 +134,8 @@ function App() {
     requestAnimationFrame(() => {
       const { activePane, overlayOpen } = focusRef.current;
       if (overlayOpen || menuOpenRef.current || !activePane) return;
-      if (!document.activeElement?.matches("input, textarea")) focusTerminal(activePane);
+      // 検索バーのボタンは、キーボードで押しても続けて使える
+      if (!document.activeElement?.closest("input, textarea, [role=search]")) focusTerminal(activePane);
     });
   }, []);
   useEffect(() => {
@@ -414,6 +415,13 @@ function App() {
 
   /** 端末まわりの設定を既定に戻す。まとめて変わるので、取り消せるようにする */
   const resetTerminalSettings = () => {
+    const changed =
+      fontFamily !== DEFAULT_FONT_FAMILY ||
+      fontSize !== DEFAULT_FONT_SIZE ||
+      !showPaneHeaders ||
+      (Object.keys(DEFAULT_PREFERENCES) as (keyof typeof DEFAULT_PREFERENCES)[]).some((k) => preferences[k] !== DEFAULT_PREFERENCES[k]);
+    // もう一度押しても、戻す前の設定へ取り消せるままにする
+    if (!changed) return;
     layout.updateFontFamily(DEFAULT_FONT_FAMILY);
     layout.updateFontSize(DEFAULT_FONT_SIZE);
     layout.updatePreferences(DEFAULT_PREFERENCES);

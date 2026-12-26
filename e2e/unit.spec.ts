@@ -1,4 +1,10 @@
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { KEYS, SHORTCUT_GROUPS } from "../src/keymap";
+import { quotePath } from "../src/shells";
 import type { LayoutNode, PaneNode, SplitNode } from "../src/types";
 import { evenRatios, layoutRects, paneTitle, shellLabel, shortenPath } from "../src/services/paneInfo";
 import { encodeWin32Key, KeyLike, PressedKeys, win32ModeChange } from "../src/services/win32Input";
@@ -84,5 +90,65 @@ test.describe("win32-input-mode", () => {
     expect(win32ModeChange([25, 9001], true)).toBe(true);
     expect(win32ModeChange([9001], false)).toBe(false);
     expect(win32ModeChange([25], true)).toBeUndefined();
+  });
+});
+
+test("paths are quoted so that each shell reads one argument", () => {
+  expect(quotePath("C:\\a.txt", "cmd.exe")).toBe("C:\\a.txt");
+  expect(quotePath("C:\\a b", "cmd.exe")).toBe('"C:\\a b"');
+  expect(quotePath("C:\\it's", "pwsh.exe")).toBe("'C:\\it''s'");
+  expect(quotePath("C:\\it's", "bash.exe")).toBe("'C:\\it'\\''s'");
+  // PowerShell は、文書から写した丸い引用符も引用符として読む
+  expect(quotePath("C:\\it\u2019s", "pwsh.exe")).toBe("'C:\\it\u2019\u2019s'");
+  expect(quotePath("C:\\\u201cdraft\u201d", "powershell.exe")).toBe("'C:\\\u201cdraft\u201d'");
+  expect(quotePath("C:\\it\u2019s", "cmd.exe")).toBe("C:\\it\u2019s");
+});
+
+test("every shortcut is listed in the help", () => {
+  const listed = new Set(SHORTCUT_GROUPS.flatMap((group) => group.items.flatMap((item) => item.keys)));
+  expect(Object.values(KEYS).filter((keys) => !listed.has(keys))).toEqual([]);
+});
+
+test.describe("check-version", () => {
+  let root: string;
+  const write = (path: string, text: string) => writeFileSync(join(root, path), text);
+  const check = (...args: string[]) => {
+    try {
+      execFileSync(process.execPath, [join(root, "scripts/check-version.mjs"), ...args], { stdio: "pipe" });
+      return "ok";
+    } catch {
+      return "mismatch";
+    }
+  };
+
+  test.beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "elecxterm-version-"));
+    mkdirSync(join(root, "scripts"));
+    mkdirSync(join(root, "src-tauri"));
+    copyFileSync("scripts/check-version.mjs", join(root, "scripts/check-version.mjs"));
+    write("package.json", '{ "version": "1.2.3" }');
+    write("package-lock.json", '{ "version": "1.2.3", "packages": { "": { "version": "1.2.3" } } }');
+    write("src-tauri/tauri.conf.json", '{ "version": "1.2.3" }');
+    write("src-tauri/Cargo.toml", '[package]\nname = "elecxterm"\nversion = "1.2.3"\n');
+    write("src-tauri/Cargo.lock", '[[package]]\nname = "elecxterm"\nversion = "1.2.3"\n');
+  });
+  test.afterEach(() => rmSync(root, { recursive: true }));
+
+  test("accepts matching files and tags only", () => {
+    expect(check()).toBe("ok");
+    expect(check("v1.2.3")).toBe("ok");
+    expect(check("v1.2.4")).toBe("mismatch");
+  });
+
+  test("looks at both versions in package-lock.json", () => {
+    write("package-lock.json", '{ "version": "1.2.3", "packages": { "": { "version": "1.2.2" } } }');
+    expect(check()).toBe("mismatch");
+  });
+
+  test("reads the version of the package, not of a dependency", () => {
+    write("src-tauri/Cargo.toml", '[dependencies.other]\nversion = "9.9.9"\n\n[package]\nname = "elecxterm"\nversion = "1.2.3"\n');
+    expect(check()).toBe("ok");
+    write("src-tauri/Cargo.toml", '[package]\nname = "elecxterm"\n\n[dependencies.other]\nversion = "1.2.3"\n');
+    expect(check()).toBe("mismatch");
   });
 });

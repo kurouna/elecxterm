@@ -432,7 +432,7 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
     // ready を経由することで、PTY 起動前に打たれたキーも順序どおり送られる
     const { ready, ptyId } = entry;
     ready.then((ok) => {
-      if (ok) ptyBridge.write(ptyId, data).catch(() => {});
+      if (ok && !entry.disposed && entry.ptyId === ptyId) ptyBridge.write(ptyId, data).catch(() => {});
     });
   };
   const dataDisposable = terminal.onData((data) =>
@@ -654,6 +654,11 @@ export function destroyTerminal(paneId: string) {
  */
 export function getRunningCommand(paneId: string): string | null {
   return entries.get(paneId)?.readRunningCommand() ?? null;
+}
+
+/** ペインのシェル。起動が終わるまでは、起動しようとしているシェル */
+export function terminalShell(paneId: string): string | undefined {
+  return paneStateStore.getPaneState(paneId).shell ?? entries.get(paneId)?.shell;
 }
 
 /** ペインの端末にキーボードフォーカスを移す */

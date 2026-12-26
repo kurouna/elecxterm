@@ -32,6 +32,8 @@ export function useWindowMaterial(material: WindowMaterial, theme: Theme): boole
   }, []);
 
   const effective: WindowMaterial = supported ? material : "solid";
+  // 素材を使わないときと "system" のときは null（OS に追従）。WebView の prefers-color-scheme も固定されない
+  const windowTheme = effective === "solid" || theme === "system" ? null : theme;
 
   useEffect(() => {
     if (supported === null) return;
@@ -41,15 +43,13 @@ export function useWindowMaterial(material: WindowMaterial, theme: Theme): boole
     if (effective === "solid") {
       delete root.dataset.material;
       win.clearEffects().catch(() => {});
-      // 素材を使わないときはウィンドウのテーマを OS に戻す
-      win.setTheme(null).catch(() => {});
+      win.setTheme(windowTheme).catch(() => {});
       return;
     }
 
     let stale = false;
     root.dataset.material = effective;
-    // "system" のときは null（OS に追従）にしておくと、WebView の prefers-color-scheme も固定されない
-    win.setTheme(theme === "system" ? null : theme).catch(() => {});
+    win.setTheme(windowTheme).catch(() => {});
     win
       .setEffects({ effects: [effective === "tabbed" ? Effect.Tabbed : Effect.Mica] })
       .catch(() => {
@@ -60,7 +60,7 @@ export function useWindowMaterial(material: WindowMaterial, theme: Theme): boole
     return () => {
       stale = true;
     };
-  }, [effective, theme, supported]);
+  }, [effective, windowTheme, supported]);
 
   return supported;
 }

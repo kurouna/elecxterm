@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { motion, useIsPresent } from "framer-motion";
 import { ArrowDown, ArrowUp, CaseSensitive, Regex, WholeWord, X } from "lucide-react";
 import type { ISearchOptions } from "@xterm/addon-search";
 import type { ITheme } from "@xterm/xterm";
@@ -37,13 +37,17 @@ export function FindBar({ entry, theme, suspended, onClose }: FindBarProps) {
   const [regex, setRegex] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
   const [result, setResult] = useState<{ index: number; count: number } | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const isPresent = useIsPresent();
 
   // 開いたときと、上に開いたダイアログが閉じたときに入力欄へフォーカスする
   useEffect(() => {
     if (!suspended) inputRef.current?.focus();
   }, [suspended]);
 
+  // 閉じる演出の間に開き直されることがあるので、片付けは取り除かれるときではなく閉じ始めに行う
   useEffect(() => {
+    if (!isPresent) return;
     // 既に選択している文字列があれば初期値にする
     const selection = entry.terminal.getSelection();
     if (selection && !selection.includes("\n")) setQuery(selection);
@@ -54,10 +58,11 @@ export function FindBar({ entry, theme, suspended, onClose }: FindBarProps) {
       sub.dispose();
       entry.searchAddon.clearDecorations();
     };
-  }, [entry]);
+  }, [entry, isPresent]);
 
   const find = useCallback(
     (direction: "next" | "prev", incremental = false) => {
+      setInvalid(false);
       if (!query) {
         entry.searchAddon.clearDecorations();
         setResult(null);
@@ -68,7 +73,9 @@ export function FindBar({ entry, theme, suspended, onClose }: FindBarProps) {
         if (direction === "next") entry.searchAddon.findNext(query, opts);
         else entry.searchAddon.findPrevious(query, opts);
       } catch {
-        // 入力途中の不正な正規表現は無視する
+        // 入力途中の正規表現。前の検索の件数を残さない
+        setResult(null);
+        setInvalid(true);
       }
     },
     [entry, theme, query, caseSensitive, regex, wholeWord]
@@ -81,9 +88,11 @@ export function FindBar({ entry, theme, suspended, onClose }: FindBarProps) {
     find("next", true);
   }, [entry, find]);
 
+  // バーの中ならどこにフォーカスがあっても受ける（Enter だけは、ボタンの上ならそのボタンを押す）
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing) return;
     if (e.key === "Enter") {
+      if (e.target !== inputRef.current) return;
       e.preventDefault();
       find(e.shiftKey ? "prev" : "next");
     } else if (e.key === "Escape") {
@@ -100,16 +109,20 @@ export function FindBar({ entry, theme, suspended, onClose }: FindBarProps) {
 
   const status = !query
     ? ""
-    : result && result.count > 0
+    : invalid
+      ? "Invalid"
+      : result && result.count > 0
       ? `${result.index >= 0 ? result.index + 1 : "?"} of ${result.count}`
       : "No results";
 
   return (
     <motion.div
+      role="search"
       initial={false}
       exit={CRT_EXIT}
       style={{ "--crt-duration": "300ms" } as React.CSSProperties}
-      className="crt-on absolute right-3 top-2 z-30 flex items-center gap-1 rounded-lg glass p-1 backdrop-blur-xl"
+      className="crt-on absolute right-3 top-2 z-30 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-1 rounded-lg glass p-1 backdrop-blur-xl"
+      onKeyDown={onKeyDown}
       onPointerDown={(e) => e.stopPropagation()}
       // ボタンを押してもフォーカスは入力欄に残す
       onMouseDown={(e) => {
@@ -120,13 +133,12 @@ export function FindBar({ entry, theme, suspended, onClose }: FindBarProps) {
         ref={inputRef}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        onKeyDown={onKeyDown}
         placeholder="Find"
         aria-label="Find in terminal"
         spellCheck={false}
-        className="h-6 w-44 rounded-md bg-bg-main px-2 text-[12px] text-tx-primary outline-none ring-1 ring-border-dim focus:ring-accent placeholder:text-tx-muted"
+        className="h-6 w-44 min-w-0 max-w-full rounded-md bg-bg-main px-2 text-[12px] text-tx-primary outline-none ring-1 ring-border-dim focus:ring-accent placeholder:text-tx-muted"
       />
-      <span className={`w-16 text-center text-[11px] tabular-nums ${status === "No results" ? "text-danger" : "text-tx-muted"}`}>
+      <span className={`w-16 text-center text-[11px] tabular-nums ${status === "No results" || invalid ? "text-danger" : "text-tx-muted"}`}>
         {status}
       </span>
       <IconButton size="sm" label="Match case" shortcut="Alt+C" active={caseSensitive} onClick={() => setCaseSensitive((v) => !v)}>

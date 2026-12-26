@@ -1,4 +1,4 @@
-import { forwardRef, ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { forwardRef, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ButtonHTMLAttributes } from "react";
 import { motion, AnimatePresence, useIsPresent } from "framer-motion";
 import { PaneStatus } from "../types";
@@ -112,17 +112,33 @@ interface OverlayProps {
 }
 
 /**
+ * 開くたびに変わる番号。AnimatePresence の中身の key に使う。
+ * key が同じだと、閉じる演出の途中で開き直したときに閉じかけの要素が使い回され、
+ * 潰れて見えないまま、フォーカスも前回の選択も初期化されずに残る。
+ */
+export function useOpenCount(open: boolean): number {
+  const [state, setState] = useState({ open, count: 0 });
+  if (state.open === open) return state.count;
+  const next = { open, count: state.count + (open ? 1 : 0) };
+  setState(next);
+  return next.count;
+}
+
+/**
  * モーダルオーバーレイ（背景の減光 + 中身）。背景のクリックと Esc で閉じ、Tab の移動は中に留める。
  * 開閉の動きとキー操作を揃えるため、パレット・設定・確認などで共有する。
  */
 export function Overlay({ open, ...rest }: OverlayProps) {
-  return <AnimatePresence>{open && <OverlaySurface key="overlay" {...rest} />}</AnimatePresence>;
+  const openCount = useOpenCount(open);
+  return <AnimatePresence>{open && <OverlaySurface key={openCount} {...rest} />}</AnimatePresence>;
 }
 
 /** 開いているオーバーレイ（後ろほど手前）。キーは一番手前のものだけが受ける */
 const openOverlays: HTMLElement[] = [];
 
-const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]';
+const FOCUSABLE = ["button:not(:disabled)", "input:not(:disabled)", "a[href]", "[tabindex]"]
+  .map((selector) => `${selector}:not([tabindex="-1"])`)
+  .join(", ");
 
 function OverlaySurface({
   onClose,
@@ -227,14 +243,17 @@ export const CRT_EXIT = {
   filter: ["brightness(1)", "brightness(3.5)", "brightness(6)"],
   transition: { duration: 0.26, times: [0, 0.55, 1], ease: "easeIn" as const },
 };
+/** CRT_EXIT の途中で戻ってきた要素（key を変えられないもの）を、元の姿に戻す animate の値 */
+export const CRT_RESTORE = { scaleX: 1, scaleY: 1, opacity: 1, filter: "brightness(1)", transitionEnd: { filter: "none" } };
 
 /**
  * タブ上端のラインの電源オン／オフ（ラインそのものが CRT の走査線のように振る舞う）。
  * オンは中央から左右に伸び、少し行き過ぎて収まる。オフは中央の光る点に縮んで消える。
  */
 export const LINE_ON = {
-  initial: { scaleX: 0, opacity: 0, filter: "brightness(3)" },
-  animate: { scaleX: 1, filter: "brightness(1)" },
+  initial: { scaleX: 0, scaleY: 1, opacity: 0, filter: "brightness(3)" },
+  // LINE_OFF が動かす値はすべて戻す。消える途中で再び表示されると、同じ要素が使い回される
+  animate: { scaleX: 1, scaleY: 1, filter: "brightness(1)" },
   transition: { duration: 0.32, ease: [0.34, 1.56, 0.64, 1] as const },
 };
 export const LINE_OFF = {

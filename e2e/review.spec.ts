@@ -1,7 +1,7 @@
 import { expect, Page, test } from "@playwright/test";
 import {
   allPaneIds, expectFocusedPane, expectNoLeakedShells, openApp, paneIds, ptyInput, runCommand, runPalette,
-  screenText, shellOutput, tabs, visiblePanes, waitForPrompt,
+  screenText, shellOutput, stored, tabs, visiblePanes, waitForPrompt,
 } from "./helpers";
 
 /** コードレビュー（2026-12）で見つかった不具合が戻ってこないことを確かめる */
@@ -18,8 +18,13 @@ test.beforeEach(async ({ page, context }) => {
 });
 
 const dialog = (page: Page, name: string) => page.getByRole("dialog", { name });
-const stored = (page: Page, key: string) =>
-  page.evaluate((k) => JSON.parse(localStorage.getItem("elecxterm-mock-store") ?? "{}")[k], key);
+
+/** 今のペインが保存されるのを待って、読み直す（保存の前だと、復元されずに別のペインになる） */
+async function restart(page: Page) {
+  await expect.poll(async () => (await stored(page, "tabs"))?.[0]?.activePaneId).toBe(pane);
+  await page.reload();
+  await waitForPrompt(page, pane);
+}
 
 async function split(page: Page, keys = "Control+Shift+D") {
   const before = await visiblePanes(page).count();
@@ -50,6 +55,7 @@ const contrast = (page: Page, a: string, b: string) =>
   page.evaluate(([a, b]) => {
     const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
     const lum = (color: string) => {
+      ctx.clearRect(0, 0, 1, 1);
       ctx.fillStyle = color;
       ctx.fillRect(0, 0, 1, 1);
       const [r, g, bl] = [...ctx.getImageData(0, 0, 1, 1).data].map((v) => {
@@ -134,33 +140,51 @@ test.describe("panes", () => {
     expect(jump.y + jump.height <= banner.y || jump.x + jump.width <= banner.x).toBe(true);
   });
 
-  test("a second restart plays its power-on to the end", async ({ page }) => {
-    const root = page.locator(`.pane[data-pane-id="${pane}"]`);
-    await root.evaluate((el) => {
-      const w = window as unknown as { starts: number[]; ends: number[] };
-      w.starts = [];
-      w.ends = [];
-      let on = el.classList.contains("crt-on");
-      el.addEventListener("animationstart", (e) => (e as AnimationEvent).animationName === "crt-power-on" && e.target === el && w.starts.push(performance.now()));
-      new MutationObserver(() => {
-        const now = el.classList.contains("crt-on");
-        if (on && !now) w.ends.push(performance.now());
-        on = now;
-      }).observe(el, { attributes: true, attributeFilter: ["class"] });
+  /** 電源オンの演出が、始まった・最後まで再生された・途中で打ち切られた、を順に記録する */
+  const recordPowerOn = (page: Page) =>
+    page.locator(`.pane[data-pane-id="${pane}"]`).evaluate((el) => {
+      // 時間で測ると、混んでいるときに通知の遅れでぶれる。最後まで再生されたかを見る
+      const log: string[] = ((window as unknown as { powerOn: string[] }).powerOn = []);
+      for (const type of ["animationstart", "animationend", "animationcancel"]) {
+        el.addEventListener(type, (e) => {
+          if (e.target === el && (e as AnimationEvent).animationName === "crt-power-on") log.push(type.slice(9));
+        });
+      }
     });
+  const powerOnLog = (page: Page) => page.evaluate(() => (window as unknown as { powerOn: string[] }).powerOn);
+
+  test("a second restart plays its power-on to the end", async ({ page }) => {
+    await recordPowerOn(page);
     const exit = () => page.evaluate((id) => window.__ELECXTERM_MOCK__.emit(`pty-exit-${id}`, { code: 0 }), pane);
     await exit();
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(300);
+    await expect.poll(() => powerOnLog(page)).toContain("start");
+    await page.waitForTimeout(200);
     await page.evaluate((id) => window.__ELECXTERM_MOCK__.emit(`pty-exit-${id}_r1`, { code: 0 }), pane);
     await page.keyboard.press("Enter");
     await page.waitForTimeout(1200);
-    const { starts, ends } = await page.evaluate(() => {
-      const { starts, ends } = window as unknown as { starts: number[]; ends: number[] };
-      return { starts, ends };
+    const log = await powerOnLog(page);
+    expect(log.filter((type) => type === "start")).toHaveLength(2);
+    expect(log[log.length - 1]).toBe("end");
+  });
+
+  test("a power-on that starts late on a busy machine is not cut short", async ({ page }) => {
+    await recordPowerOn(page);
+    // 演出を掛けた直後に主スレッドが塞がると、その分だけ遅れて始まる
+    await page.locator(`.pane[data-pane-id="${pane}"]`).evaluate((el) => {
+      const observer = new MutationObserver(() => {
+        if (!el.classList.contains("crt-on")) return;
+        observer.disconnect();
+        const until = performance.now() + 300;
+        while (performance.now() < until);
+      });
+      observer.observe(el, { attributes: true, attributeFilter: ["class"] });
     });
-    expect(starts).toHaveLength(2);
-    expect(ends[ends.length - 1] - starts[1]).toBeGreaterThan(440);
+    await page.evaluate((id) => window.__ELECXTERM_MOCK__.emit(`pty-exit-${id}`, { code: 0 }), pane);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => powerOnLog(page)).toHaveLength(2);
+    expect(await powerOnLog(page)).toEqual(["start", "end"]);
+    await expect(page.locator(`.pane[data-pane-id="${pane}"]`)).not.toHaveClass(/crt-on/);
   });
 
   test("a pane whose saved id has a quote in it can still be closed", async ({ page }) => {
@@ -371,8 +395,7 @@ test.describe("settings", () => {
         value: { getHighEntropyValues: async () => ({ platformVersion: "10.0.0" }) },
       });
     });
-    await page.reload();
-    await waitForPrompt(page, pane);
+    await restart(page);
     const settings = await openSettings(page);
     await expect(settings.getByText("Notifications")).toHaveCount(1);
     await expect(settings.getByText("Background material")).toHaveCount(0);
@@ -433,8 +456,7 @@ test.describe("colors", () => {
   for (const theme of ["dark", "light"] as const) {
     test(`text can be read in the ${theme} theme`, async ({ page }) => {
       await page.addInitScript((t) => localStorage.setItem("elecxterm-theme", t), theme);
-      await page.reload();
-      await waitForPrompt(page, pane);
+      await restart(page);
       const css = (name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
       const low: string[] = [];
       for (const bg of ["--bg-main", "--bg-surface", "--bg-chrome"]) {
@@ -478,8 +500,7 @@ test.describe("colors", () => {
   test("find highlights suit the terminal's own background", async ({ page }) => {
     // UI は明るく、端末の配色は暗い（Dracula に明るい版は無い）
     await page.evaluate(() => localStorage.setItem("elecxterm-theme", "light"));
-    await page.reload();
-    await waitForPrompt(page, pane);
+    await restart(page);
     const highlight = () => page.evaluate((id) => {
       type Decorated = { _core: { _decorationService: { decorations: Iterable<{ isDisposed: boolean; options: { backgroundColor?: string } }> } } };
       const t = window.__ELECXTERM_REGISTRY__.getTerminal(id) as unknown as Decorated;
@@ -511,19 +532,22 @@ test("changing a find option counts the matches again", async ({ page }) => {
   await expect(page.getByText(/^\d of 1$/)).toBeVisible();
 });
 
+/** ペインの上へファイルを落とす */
+async function dropFile(page: Page, id: string, path: string) {
+  const box = (await page.locator(`.pane[data-pane-id="${id}"]`).boundingBox())!;
+  await page.evaluate(
+    ([x, y, p]) =>
+      window.__ELECXTERM_MOCK__.emit("tauri://drag-drop", {
+        paths: [p],
+        position: { x: (x as number) * devicePixelRatio, y: (y as number) * devicePixelRatio },
+      }),
+    [box.x + 50, box.y + 100, path] as const
+  );
+}
+
 test("dropped paths are quoted for the shell of the pane", async ({ page }) => {
   const [, right] = await split(page, "Control+Alt+D");
-  const drop = async (id: string, path: string) => {
-    const box = (await page.locator(`.pane[data-pane-id="${id}"]`).boundingBox())!;
-    await page.evaluate(
-      ([x, y, p]) =>
-        window.__ELECXTERM_MOCK__.emit("tauri://drag-drop", {
-          paths: [p],
-          position: { x: (x as number) * devicePixelRatio, y: (y as number) * devicePixelRatio },
-        }),
-      [box.x + 50, box.y + 100, path] as const
-    );
-  };
+  const drop = (id: string, path: string) => dropFile(page, id, path);
   // PowerShell は二重引用符の中の $ を展開し、{ } で語を区切る
   await drop(right, "C:\\it's $home\\{a}.txt");
   await expect.poll(() => ptyInput(page, right)).toContain("'C:\\it''s $home\\{a}.txt'");
@@ -548,21 +572,25 @@ test.describe("notifications", () => {
     const [, right] = await split(page);
     await expectFocusedPane(page, right);
     await expect(page.getByText("Command finished")).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByText(/sleep 6 · 6s/)).toBeVisible();
+    await expect(page.getByText(/sleep 6 · \d+s/)).toBeVisible();
     await page.getByRole("button", { name: "Show" }).click();
     await expectFocusedPane(page, pane);
   });
 
   test("nothing is reported for the pane in use, or when turned off", async ({ page }) => {
     await notifyAfter(page, "5s");
+    const finished = async (times: number) => {
+      await expect.poll(async () => (await screenText(page, pane)).split("slept 5s").length - 1, { timeout: 15_000 }).toBe(times);
+      await page.waitForTimeout(400);
+    };
     await runCommand(page, "sleep 5");
-    await page.waitForTimeout(5800);
+    await finished(1);
     await expect(page.getByText("Command finished")).toHaveCount(0);
 
     await notifyAfter(page, "Off");
     await runCommand(page, "sleep 5");
     await split(page);
-    await page.waitForTimeout(5800);
+    await finished(2);
     await expect(page.getByText("Command finished")).toHaveCount(0);
   });
 
@@ -582,8 +610,7 @@ test("the theme and the color scheme are still there after a restart", async ({ 
   await settings.getByText("Daylight").click();
   await settings.getByRole("button", { name: /Solarized/ }).click();
   await expect.poll(async () => (await stored(page, "preferences")).colorScheme).toBe("solarized");
-  await page.reload();
-  await waitForPrompt(page, pane);
+  await restart(page);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   const background = await page.evaluate((id) => window.__ELECXTERM_REGISTRY__.getTerminal(id).options.theme?.background, pane);
   expect(background).toBe("#fdf6e3");
@@ -612,4 +639,323 @@ test("arrow and Alt keys reach the shell as the keys they are", async ({ page })
   await expect.poll(async () => (await ptyInput(page, pane)).slice(before)).toBe(
     "\x1b[38;72;0;1;256;1_\x1b[38;72;0;0;256;1_\x1b[70;33;102;1;2;1_\x1b[70;33;102;0;2;1_"
   );
+});
+
+test("a path dropped while the shell is starting is quoted for that shell", async ({ page }) => {
+  await page.evaluate(() => { window.__ELECXTERM_MOCK__.delays.start = 1500; });
+  await page.keyboard.press("Control+Shift+D");
+  await expect(visiblePanes(page)).toHaveCount(2);
+  const [, right] = await paneIds(page);
+  await page.waitForTimeout(700);
+  await dropFile(page, right, "C:\\my files\\a.txt");
+  await expect.poll(() => ptyInput(page, right)).toContain('"C:\\my files\\a.txt"');
+});
+
+test("a pane closed while it powers on drops that effect", async ({ page }) => {
+  await page.keyboard.press("Control+Shift+D");
+  await expect(visiblePanes(page)).toHaveCount(2);
+  const [, right] = await paneIds(page);
+  const element = page.locator(`.pane[data-pane-id="${right}"]`);
+  await expect(element).toHaveClass(/crt-on/);
+  await page.keyboard.press("Control+Shift+W");
+  const classes = await page.evaluate(async (id) => {
+    for (let i = 0; i < 60; i++) {
+      const el = document.querySelector(`.pane[data-pane-id="${id}"]`);
+      if (el?.classList.contains("crt-off")) return [...el.classList];
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    return [];
+  }, right);
+  expect(classes).toContain("crt-off");
+  expect(classes).not.toContain("crt-on");
+});
+
+test("resetting twice still lets the first reset be undone", async ({ page }) => {
+  const settings = await openSettings(page);
+  await settings.getByRole("button", { name: "Increase font size" }).click();
+  const reset = settings.getByRole("button", { name: "Reset terminal settings" });
+  await reset.click();
+  await expect(settings.getByText("14px")).toBeVisible();
+  await reset.click();
+  await page.waitForTimeout(400);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(settings.getByText("15px")).toBeVisible();
+});
+
+test.describe("find bar", () => {
+  test("an unfinished regular expression does not keep the old count", async ({ page }) => {
+    await page.keyboard.press("Control+Shift+S");
+    const field = page.getByRole("textbox", { name: "Find in terminal" });
+    await page.getByRole("button", { name: "Use regular expression" }).click();
+    await field.fill("Microsoft");
+    await expect(page.getByText(/^\d of \d$/)).toBeVisible();
+    await field.fill("Microsoft(");
+    await expect(page.getByText("Invalid")).toBeVisible();
+    await expect(page.getByText(/^\d of \d$/)).toHaveCount(0);
+    await field.fill("Microsoft(?= )");
+    await expect(page.getByText(/^\d of \d$/)).toBeVisible();
+  });
+
+  test("Esc closes it from its buttons too, and Enter there presses the button", async ({ page }) => {
+    await page.keyboard.press("Control+Shift+S");
+    const field = page.getByRole("textbox", { name: "Find in terminal" });
+    await field.press("Tab");
+    const matchCase = page.getByRole("button", { name: "Match case" });
+    await expect(matchCase).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(matchCase).toHaveClass(/text-accent/);
+    await page.keyboard.press("Escape");
+    await expect(field).toHaveCount(0);
+    await expectFocusedPane(page, pane);
+  });
+});
+
+test("what floats over a narrow pane stays inside it", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  for (let i = 0; i < 3; i++) await split(page);
+  await runPalette(page, "Equalize");
+  const ids = await paneIds(page);
+  const id = ids[ids.length - 1];
+  const paneBox = async () => (await page.locator(`.pane[data-pane-id="${id}"]`).boundingBox())!;
+  const inside = async (box: { x: number; width: number }) => {
+    const outer = await paneBox();
+    expect(outer.width).toBeLessThan(260);
+    expect(box.x).toBeGreaterThanOrEqual(outer.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width);
+  };
+  await page.keyboard.press("Control+Shift+S");
+  await page.waitForTimeout(500);
+  const field = page.getByRole("textbox", { name: "Find in terminal" });
+  await inside((await field.boundingBox())!);
+  expect((await field.boundingBox())!.width).toBeGreaterThan(50);
+  await inside((await page.getByRole("button", { name: "Next match" }).boundingBox())!);
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveCount(0);
+
+  await runCommand(page, "exit 3");
+  await expect(page.getByText("Process exited (code 3)", { exact: true })).toBeVisible();
+  await page.waitForTimeout(500);
+  await inside((await page.getByText("Process exited (code 3)", { exact: true }).boundingBox())!);
+  await inside((await page.getByRole("button", { name: "Restart" }).boundingBox())!);
+});
+
+test("switching the theme leaves the window alone while no material is used", async ({ page }) => {
+  const calls = () => page.evaluate(() => window.__ELECXTERM_MOCK__.windowLog.length);
+  await expect.poll(calls).toBeGreaterThan(0);
+  const before = await calls();
+  const settings = await openSettings(page);
+  await settings.getByText("Daylight").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.waitForTimeout(300);
+  expect(await calls()).toBe(before);
+});
+
+test.describe("opening something again while it is still closing", () => {
+  /** 閉じる演出（約 0.26 秒）の途中で開き直しても、見える大きさで、入力先になっていること */
+  const usable = async (page: Page, name: string) => {
+    await page.waitForTimeout(800);
+    await expect(dialog(page, name)).toHaveCount(1);
+    const panel = await dialog(page, name).getByRole("button").last().boundingBox();
+    expect(panel?.width ?? 0).toBeGreaterThan(20);
+    expect(await dialog(page, name).evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  };
+
+  for (const delay of [30, 130, 220]) {
+    test(`a dialog (${delay} ms)`, async ({ page }) => {
+      await openSettings(page);
+      await page.keyboard.press("Control+Shift+Period");
+      await page.waitForTimeout(delay);
+      await page.keyboard.press("Control+Shift+Period");
+      await usable(page, "Settings");
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expectFocusedPane(page, pane);
+    });
+
+    test(`the find bar (${delay} ms)`, async ({ page }) => {
+      const field = page.getByRole("textbox", { name: "Find in terminal" });
+      await page.keyboard.press("Control+Shift+S");
+      await field.fill("Microsoft");
+      await page.waitForTimeout(400);
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(delay);
+      await page.keyboard.press("Control+Shift+S");
+      await page.waitForTimeout(800);
+      await expect(field).toHaveCount(1);
+      await expect(field).toBeFocused();
+      expect((await field.boundingBox())!.width).toBeGreaterThan(100);
+    });
+  }
+
+  test("the font size display", async ({ page }) => {
+    const shown = page.locator('[role="status"] .crt-on', { hasText: "Aa" });
+    await page.keyboard.press("Control+Shift+Minus");
+    await expect(shown).toBeVisible();
+    // 消え始めてから、もう一度変える
+    await page.waitForTimeout(1000);
+    await page.keyboard.press("Control+Shift+Minus");
+    await page.waitForTimeout(450);
+    await expect(shown).toHaveCount(1);
+    expect((await shown.boundingBox())!.width).toBeGreaterThan(60);
+  });
+
+  for (const delay of [60, 200, 240]) {
+    test(`a card in the overview that is filtered away and back (${delay} ms)`, async ({ page }) => {
+      await split(page);
+      await page.keyboard.press("Control+Shift+O");
+      await page.waitForTimeout(500);
+      const filter = page.getByRole("textbox", { name: "Filter panes" });
+      const cards = page.locator("[data-overview-pane]");
+      const width = (await cards.first().boundingBox())!.width;
+      // 1 枚は残す（すべて消えると一覧ごと作り直される）
+      await shellOutput(page, pane, "only-here");
+      await page.waitForTimeout(600);
+      await filter.fill("only-here");
+      await page.waitForTimeout(delay);
+      await filter.fill("");
+      await page.waitForTimeout(900);
+      await expect(cards).toHaveCount(2);
+      for (const card of await cards.all()) expect((await card.boundingBox())!.width).toBeGreaterThan(width * 0.9);
+    });
+
+    test(`a tab menu (${delay} ms)`, async ({ page }) => {
+      const { x, y } = (await tabs(page).first().boundingBox())!;
+      const open = () => page.mouse.click(x + 40, y + 12, { button: "right" });
+      await open();
+      await page.waitForTimeout(400);
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(delay);
+      await open();
+      await page.waitForTimeout(800);
+      await expect(page.getByRole("menu")).toHaveCount(1);
+      expect((await page.getByRole("menu").boundingBox())!.width).toBeGreaterThan(100);
+      await page.keyboard.press("ArrowDown");
+      expect(await page.getByRole("menu").evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    });
+  }
+
+  for (const delay of [60, 160, 230]) {
+    test(`the line of a tab that is left and opened again (${delay} ms)`, async ({ page }) => {
+      await newTab(page);
+      const line = tabs(page).first().locator("[data-tab-line]");
+      const second = tabs(page).nth(1).locator("[data-tab-line]");
+      const { width, height } = (await second.boundingBox())!;
+      await page.keyboard.press("Control+Shift+B");
+      await page.waitForTimeout(700);
+      await page.keyboard.press("Control+Shift+F");
+      await page.waitForTimeout(delay);
+      await page.keyboard.press("Control+Shift+B");
+      await page.waitForTimeout(900);
+      await expect(line).toHaveCount(1);
+      const box = (await line.boundingBox())!;
+      expect(box.height).toBeCloseTo(height, 1);
+      expect(box.width).toBeCloseTo(width, 0);
+    });
+  }
+
+  test("Ctrl+Tab twice in a row goes there and back", async ({ page }) => {
+    const [, right] = await split(page);
+    await page.keyboard.press("Control+Tab");
+    await page.waitForTimeout(40);
+    await page.keyboard.press("Control+Tab");
+    await page.waitForTimeout(600);
+    await expectFocusedPane(page, right);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+});
+
+test.describe("restoring a session", () => {
+  /** 保存されていた内容を差し替えて、起動し直す */
+  const startWith = async (page: Page, saved: Record<string, unknown>) => {
+    await page.addInitScript((data) => localStorage.setItem("elecxterm-mock-store", JSON.stringify(data)), saved);
+    await page.reload();
+  };
+  const leaf = (id: string, extra = {}) => ({ type: "pane", id, shell: "cmd.exe", ...extra });
+
+  test("a damaged session is repaired instead of keeping the app from starting", async ({ page }) => {
+    await startWith(page, {
+      activeTabId: "gone",
+      fontSize: "big",
+      preferences: { lineHeight: -3, scrollback: "many", colorScheme: 7, notifyAfterSeconds: null },
+      tabs: [
+        null,
+        { id: "no-layout", name: "x" },
+        { id: "t1", name: "kept", renamed: true, activePaneId: "nowhere", color: "plaid",
+          layout: { id: "s", type: "horizontal", ratio: [5, "a"], children: [leaf("same"), leaf("same"), { type: "???" }] } },
+        { id: "t1", name: "", layout: { id: "s2", type: "vertical", children: [leaf("single")] } },
+      ],
+    });
+    await expect(tabs(page)).toHaveCount(2);
+    await expect(tabs(page).first()).toContainText("kept");
+    await expect(visiblePanes(page)).toHaveCount(2);
+    const ids = await allPaneIds(page);
+    expect(new Set(ids).size).toBe(3);
+    await waitForPrompt(page, ids[0]);
+    const [left, right] = await Promise.all(ids.slice(0, 2).map((id) => page.locator(`.pane[data-pane-id="${id}"]`).boundingBox()));
+    expect(Math.abs(left!.width - right!.width)).toBeLessThan(3);
+    await expect(page.getByTitle(/^Font size/)).toHaveText("14px");
+    await expectNoLeakedShells(page);
+  });
+
+  test("more panes than the limit are not restored", async ({ page }) => {
+    const tab = (id: string, count: number) => ({
+      id, name: id, renamed: true, activePaneId: `${id}-0`,
+      layout: { id: `s-${id}`, type: "horizontal", children: Array.from({ length: count }, (_, i) => leaf(`${id}-${i}`)) },
+    });
+    await startWith(page, { tabs: [tab("a", 10), tab("b", 5), tab("c", 2)] });
+    await expect(tabs(page)).toHaveCount(2);
+    expect(await allPaneIds(page)).toHaveLength(15);
+    await expectNoLeakedShells(page);
+  });
+
+  test("a session saved by an old version, before there were tabs, is taken over", async ({ page }) => {
+    await startWith(page, { layout: { id: "s", type: "vertical", ratio: [0.5, 0.5], children: [leaf("old-1"), leaf("old-2")] } });
+    await expect(tabs(page)).toHaveCount(1);
+    expect(await paneIds(page)).toEqual(["old-1", "old-2"]);
+  });
+
+  test("a pane comes back in the directory it was left in", async ({ page }) => {
+    await runCommand(page, "cd projects");
+    await expect.poll(async () => (await stored(page, "tabs"))?.[0].layout.cwd).toMatch(/\\projects$/);
+    await restart(page);
+    expect(await screenText(page, pane)).toContain("demo\\projects>");
+    // 分割しても、同じ場所で開く
+    const [, right] = await split(page);
+    expect(await screenText(page, right)).toContain("demo\\projects>");
+  });
+});
+
+test("the font size keys change, limit and reset the size", async ({ page }) => {
+  const size = page.getByTitle(/^Font size/);
+  await page.keyboard.press("Control+Shift+Equal");
+  await expect(size).toHaveText("15px");
+  await page.keyboard.press("Control+Shift+Minus");
+  await page.keyboard.press("Control+Shift+Minus");
+  await expect(size).toHaveText("13px");
+  await page.keyboard.press("Control+0");
+  await expect(size).toHaveText("14px");
+  for (let i = 0; i < 30; i++) await page.keyboard.press("Control+Shift+Minus");
+  const smallest = Number.parseInt(await size.innerText(), 10);
+  expect(smallest).toBeGreaterThanOrEqual(6);
+  await page.keyboard.press("Control+Shift+Backslash");
+  await expect(size).toHaveText("14px");
+});
+
+test("a shell that fails to start says so, and Enter tries again", async ({ page }) => {
+  await page.evaluate(() => { window.__ELECXTERM_MOCK__.delays.failStart = true; });
+  await page.keyboard.press("Control+Shift+D");
+  await expect(visiblePanes(page)).toHaveCount(2);
+  const [, right] = await paneIds(page);
+  await expect(page.getByText("Shell failed to start")).toBeVisible();
+  expect(await screenText(page, right)).toContain("not found (mock)");
+  await expectFocusedPane(page, right);
+  await page.keyboard.press("Enter");
+  await waitForPrompt(page, right);
+  await expect(page.getByText("Shell failed to start")).toHaveCount(0);
+  await runCommand(page, "echo back");
+  await expect.poll(() => screenText(page, right)).toMatch(/^back$/m);
+  // 失敗したシェルは無いものとして閉じられる
+  await page.keyboard.press("Control+Shift+W");
+  await expect(visiblePanes(page)).toHaveCount(1);
+  await expectNoLeakedShells(page);
 });

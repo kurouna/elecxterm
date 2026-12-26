@@ -13,7 +13,9 @@ type MockHooks = {
   inputs: { id: string; data: string }[];
   /** ウィンドウを閉じる・URL を開くといった、アプリの外への操作 */
   appLog: { cmd: string; url?: string; title?: string }[];
-  delays: { start: number; store: { key: string; ms: number } | null };
+  /** ウィンドウの見た目（素材・テーマ）を変える呼び出し */
+  windowLog: string[];
+  delays: { start: number; store: { key: string; ms: number } | null; failStart: boolean };
   raw: (id: string, text: string) => void;
   flow: (id: string) => { bytes: number; acked: number };
   emit: (event: string, payload?: unknown) => Promise<void>;
@@ -72,6 +74,10 @@ export function ptyInput(page: Page, paneId: string): Promise<string> {
     paneId
   );
 }
+
+/** 保存されている設定の 1 項目。保存は少し遅れるので、読み直す前に expect.poll で待つ */
+export const stored = (page: Page, key: string) =>
+  page.evaluate((k) => JSON.parse(localStorage.getItem("elecxterm-mock-store") ?? "{}")[k], key);
 
 /** キーボードフォーカスを持っているペイン */
 export function focusedPaneId(page: Page): Promise<string | null> {

@@ -10,6 +10,7 @@ import {
   runPalette,
   screenText,
   shellOutput,
+  stored,
   tabs,
   visiblePanes,
   waitForPrompt,
@@ -155,7 +156,7 @@ test.describe("terminal", () => {
     await page.keyboard.press("Control+Shift+Period");
     await dialog(page, "Settings").getByRole("radio", { name: "50,000" }).click();
     await expect.poll(scrollback).toBe(50000);
-    await page.waitForTimeout(900);
+    await expect.poll(async () => (await stored(page, "preferences"))?.scrollback).toBe(50000);
     await page.reload();
     await expect(visiblePanes(page)).toHaveCount(1);
     await expect.poll(scrollback).toBe(50000);
@@ -376,7 +377,7 @@ test.describe("settings", () => {
   test("are saved even when no start directory was ever chosen", async ({ page }) => {
     await page.keyboard.press("Control+Shift+Equal");
     await expect(page.getByTitle(/^Font size/)).toHaveText("15px");
-    await page.waitForTimeout(900);
+    await expect.poll(() => stored(page, "fontSize")).toBe(15);
     await page.reload();
     await expect(visiblePanes(page)).toHaveCount(1);
     await expect(page.getByTitle(/^Font size/)).toHaveText("15px");

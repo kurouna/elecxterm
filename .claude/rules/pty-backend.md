@@ -30,14 +30,16 @@ that was still starting when the page reloaded sees the change after registering
 the UI is ready (`revealWindow.ts` shows it).
 
 The reader pauses while the frontend is behind (`flow_control.rs`). Anything that tears a PTY down must go
-through `PtyInstance::shut_down`, which releases a paused reader first.
+through `PtyInstance::shut_down`, which releases a paused reader first; `Drop` does the same for an instance
+let go any other way. Shells still starting count toward `MAX_INSTANCES` (`starting`).
 
 `tauri-plugin-single-instance` is registered in release builds only, so a dev build runs beside the
 installed app.
 
 Shell integration: cmd gets a `PROMPT` env prefixed with OSC 9;9; pwsh gets an `-EncodedCommand`
 wrapping `prompt` (it restores a failed `$?` before calling the user's prompt, and reports 1 instead of the
-stale `$LASTEXITCODE` when a new `$Error` entry shows that a cmdlet failed). `ELECXTERM_NO_SHELL_INTEGRATION` disables it.
+stale `$LASTEXITCODE` when a new `$Error` entry shows that a cmdlet failed). A profile's `Set-StrictMode` applies to the script
+too: never read a variable or property that may not exist, or the whole integration stops. `ELECXTERM_NO_SHELL_INTEGRATION` disables it.
 
 `commands.rs` holds the Tauri IPC endpoints; they delegate to `PtyManager` and convert errors to strings
 for IPC serialization.

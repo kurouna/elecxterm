@@ -39,6 +39,13 @@ impl FlowControl {
         self.changed.notify_all();
     }
 
+    /// 送る側が、減るのを待っているはずの量まで溜まっているか
+    #[cfg(test)]
+    pub fn is_waiting(&self) -> bool {
+        let state = self.state.lock();
+        state.pending > HIGH_WATER && !state.closed
+    }
+
     /// PTY を破棄する。以後は待たせない（読み手が止まると ClosePseudoConsole が終わらない）
     pub fn close(&self) {
         self.state.lock().closed = true;

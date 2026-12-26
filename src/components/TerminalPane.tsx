@@ -19,7 +19,7 @@ import { powerOn } from "../services/crt";
 import { KEYS } from "../keymap";
 import { splitShortcuts } from "../shells";
 import { FindBar } from "./FindBar";
-import { IconButton, ShellBadge, StatusDot } from "./ui";
+import { IconButton, ShellBadge, StatusDot, useOpenCount } from "./ui";
 import "@xterm/xterm/css/xterm.css";
 
 interface TerminalPaneProps {
@@ -124,6 +124,7 @@ function TerminalPaneComponent({ pane, isActive }: TerminalPaneProps) {
 
   // 3. アクティブペイン & アクティブタブのときだけフォーカス（検索バーを開いている間は譲る）
   const findOpen = ui.findPaneId === pane.id && entry !== null;
+  const findCount = useOpenCount(findOpen);
   useEffect(() => {
     if (!isActive || !isTabActive || !entry || findOpen || ui.overlayOpen) return;
     const raf = requestAnimationFrame(() => focusTerminal(pane.id));
@@ -300,13 +301,14 @@ function TerminalPaneComponent({ pane, isActive }: TerminalPaneProps) {
         </AnimatePresence>
 
         <AnimatePresence>
-          {findOpen && <FindBar key="find" entry={entry} theme={ui.terminalTheme} suspended={ui.overlayOpen} onClose={actions.closeFind} />}
+          {findOpen && <FindBar key={findCount} entry={entry} theme={ui.terminalTheme} suspended={ui.overlayOpen} onClose={actions.closeFind} />}
         </AnimatePresence>
 
         {ended && (
           <div
             style={{ "--crt-duration": "380ms" } as React.CSSProperties}
-            className="crt-on absolute bottom-3 right-3 z-20 flex items-center gap-2 rounded-lg glass px-2.5 py-1.5 text-[12px] backdrop-blur-xl"
+            // 狭いペインでは折り返し、左へはみ出さない
+            className="crt-on absolute bottom-3 right-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-2 rounded-lg glass px-2.5 py-1.5 text-[12px] backdrop-blur-xl"
             onPointerDown={(e) => e.stopPropagation()}
           >
             <span className={state.status === "error" ? "text-danger" : "text-tx-secondary"}>

@@ -25,6 +25,10 @@ imperatively (`powerOn` / `powerOff` / `flash`); framer-motion exits use `CRT_EX
 - Don't put `crt-on` on an element positioned with a `translate` — the animation's transform replaces
   it. Wrap the element instead. The same goes for framer-motion elements with `layout` or an animated
   `scale` (toasts, overview cards): the effect goes on an inner element.
+- An animation can start hundreds of ms late on a busy machine. Clean up on `animationend`; the fallback timer
+  needs ample slack (`CLEANUP_SLACK_MS`), except where closing waits for it (`powerOff`).
+- An element that must keep its key (overview cards, tab lines) can come back while it is leaving, so its
+  `animate` must restore every value its `exit` changes (`CRT_RESTORE`, `LINE_ON`).
 - Effects on one element can overlap; only the latest one cleans up (`latestOnly` in `crt.ts`).
 - The tab-switch flash is suppressed when another effect (overview select) is already playing.
 - A tab's top line is its own element (`LINE_ON` / `LINE_OFF`): it shrinks to a dot when the tab stops

@@ -1,9 +1,7 @@
 name: CI
 
+# release.yml から、vX.Y.Z タグの push のときだけ呼ばれる
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_call:
 
 permissions:
@@ -17,10 +15,15 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+
+      # タグの打ち間違いは、時間の掛かるテストの前に見つける
+      - name: Check that the tag and all versions match
+        shell: bash
+        run: node scripts/check-version.mjs "$GITHUB_REF_NAME"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
           cache: 'npm'
@@ -35,9 +38,6 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
-
-      - name: Check that all versions match
-        run: node scripts/check-version.mjs
 
       # Rust のビルドは dist と icons を必要とするので、先に作る
       - name: Type-check and build the frontend
@@ -56,8 +56,11 @@ jobs:
 
       - name: Keep traces of failed tests
         if: failure()
-        uses: actions/upload-artifact@v4
+        # 保存できなくても（容量の上限など）、ジョブは続ける
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-traces
           path: test-results
           if-no-files-found: ignore
+          retention-days: 7

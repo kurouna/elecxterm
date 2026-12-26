@@ -19,7 +19,7 @@ import {
 import { KEYS } from "../keymap";
 import { tabAccent, tabTextColor } from "../tabColors";
 import { formatDuration } from "../services/notifications";
-import { CRT_EXIT, IconButton, Kbd, ShellBadge, StatusDot } from "./ui";
+import { CRT_EXIT, CRT_RESTORE, IconButton, Kbd, ShellBadge, StatusDot, useOpenCount } from "./ui";
 import { prefersReducedMotion } from "../services/crt";
 
 export type OverviewMode = "browse" | "switch";
@@ -93,7 +93,8 @@ function matchesQuery(
 }
 
 export function PaneOverview(props: PaneOverviewProps) {
-  return <AnimatePresence>{props.open && <OverviewSurface key="overview" {...props} />}</AnimatePresence>;
+  const openCount = useOpenCount(props.open);
+  return <AnimatePresence>{props.open && <OverviewSurface key={openCount} {...props} />}</AnimatePresence>;
 }
 
 function OverviewSurface({
@@ -156,13 +157,17 @@ function OverviewSurface({
     const refresh = () => {
       setPreviews((prev) => {
         const next: Record<string, string[]> = {};
+        let changed = Object.keys(prev).length !== allItems.length;
         for (const { pane } of allItems) {
           const lines = getTerminalSnapshot(pane.id, PREVIEW_LINES);
           const before = prev[pane.id];
           // 変わっていないカードを描き直さないよう、同じ内容なら同じ参照を保つ
-          next[pane.id] = before?.join("\n") === lines.join("\n") ? before : lines;
+          const same = before?.join("\n") === lines.join("\n");
+          next[pane.id] = same ? before : lines;
+          if (!same) changed = true;
         }
-        return next;
+        // 何も変わっていなければ、絞り込みもやり直さない
+        return changed ? next : prev;
       });
       setNow(Date.now());
     };
@@ -530,7 +535,7 @@ const PaneCard = memo(function PaneCard({
       // 出現は CSS の電源オン（順番に点灯）、選択の拡大と並び替えは framer、消えるときは横線に潰れる。
       // CSS の演出は内側の要素に掛ける（同じ要素に掛けると transform を取り合って飛ぶ）
       initial={false}
-      animate={{ scale: selected ? 1.015 : 1 }}
+      animate={{ ...CRT_RESTORE, scale: selected ? 1.015 : 1 }}
       exit={CRT_EXIT}
       transition={{ type: "spring", damping: 28, stiffness: 360 }}
       onMouseEnter={() => onHover(pane.id)}

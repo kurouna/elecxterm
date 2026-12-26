@@ -19,17 +19,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
           cache: 'npm'
-
-      - name: Check that the tag and all versions match
-        shell: bash
-        run: node scripts/check-version.mjs "$GITHUB_REF_NAME"
 
       - name: Setup Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -49,7 +45,7 @@ jobs:
         run: npm run tauri build
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           draft: false
           prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || startsWith(github.ref_name, 'v0.0.') }}

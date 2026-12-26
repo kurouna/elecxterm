@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useLayoutEffect } from "react";
+import { useCallback, useState, useEffect, useRef, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { motion, AnimatePresence, Reorder } from "framer-motion";
@@ -10,7 +10,7 @@ import { collectPaneIds, tabTitle } from "../services/paneInfo";
 import { PaneVolatileState } from "../services/PaneStateStore";
 import { KEYS } from "../keymap";
 import { DEFAULT_SHELL, shellChoices } from "../shells";
-import { CRT_EXIT, IconButton, Kbd, LINE_OFF, LINE_ON, TAB_EXIT } from "./ui";
+import { CRT_EXIT, IconButton, Kbd, LINE_OFF, LINE_ON, TAB_EXIT, useOpenCount } from "./ui";
 
 interface TabBarProps {
   tabs: Tab[];
@@ -102,7 +102,8 @@ export function TabBar({
   const [poweredTabs, setPoweredTabs] = useState<ReadonlySet<string>>(() => new Set());
   const powerOnDone = (tabId: string) => (e: React.AnimationEvent) => {
     if (e.target !== e.currentTarget || e.animationName !== "crt-power-on") return;
-    setPoweredTabs((prev) => new Set(prev).add(tabId));
+    // 閉じたタブの分は残さない
+    setPoweredTabs((prev) => new Set(tabs.map((t) => t.id).filter((id) => id === tabId || prev.has(id))));
   };
   const singleTab = tabs.length === 1;
 
@@ -148,6 +149,14 @@ export function TabBar({
   const menuTab = menu?.tabId ? tabs.find((t) => t.id === menu.tabId) : undefined;
   /** 対象のタブが無くなったメニューは出さない（背景だけが残って操作できなくなる） */
   const menuOpen = menu !== null && (menu.kind === "new" || menuTab !== undefined);
+  const menuCount = useOpenCount(menuOpen);
+  // 閉じかけのメニューが後から消えるとき、開き直したメニューの参照まで消さない
+  const attachMenu = useCallback((el: HTMLDivElement | null) => {
+    menuRef.current = el;
+    return () => {
+      if (menuRef.current === el) menuRef.current = null;
+    };
+  }, []);
   useEffect(() => {
     if (menu && !menuOpen) setMenu(null);
   }, [menu, menuOpen]);
@@ -296,6 +305,7 @@ export function TabBar({
                   {(isActive || tab.color) && !closingTabIds.has(tab.id) && (
                     <motion.span
                       key={isActive ? "active" : "color"}
+                      data-tab-line
                       className="pointer-events-none absolute inset-x-3 top-0 h-[2px] rounded-b-full"
                       style={{ background: tab.color ? tabAccent(tab, index) : "var(--accent)" }}
                       initial={LINE_ON.initial}
@@ -407,19 +417,23 @@ export function TabBar({
           コンテキストになるため、中に置くと z-index がタイトルバー内でしか効かず、
           後から描かれるペイン（xterm の canvas など）の下に隠れてしまう */}
       {createPortal(
-        <AnimatePresence>
-          {menu && menuOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-[900]"
-                onPointerDown={() => setMenu(null)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setMenu(null);
-                }}
-              />
+        <>
+          {/* 外側を押すと閉じる。閉じる演出の間まで残すと、その間の操作を飲み込む */}
+          {menuOpen && (
+            <div
+              className="fixed inset-0 z-[900]"
+              onPointerDown={() => setMenu(null)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu(null);
+              }}
+            />
+          )}
+          <AnimatePresence>
+            {menu && menuOpen && (
               <motion.div
-                ref={menuRef}
+                key={menuCount}
+                ref={attachMenu}
                 role="menu"
                 initial={false}
                 exit={CRT_EXIT}
@@ -497,9 +511,9 @@ export function TabBar({
                   )
                 )}
               </motion.div>
-            </>
-          )}
-        </AnimatePresence>,
+            )}
+          </AnimatePresence>
+        </>,
         document.body,
       )}
     </div>

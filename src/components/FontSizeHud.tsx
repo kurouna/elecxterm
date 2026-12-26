@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CRT_EXIT } from "./ui";
+import { CRT_EXIT, useOpenCount } from "./ui";
 
 interface FontSizeHudProps {
   fontSize: number;
@@ -14,6 +14,7 @@ const HUD_MS = 900;
 export function FontSizeHud({ fontSize, enabled }: FontSizeHudProps) {
   const [visible, setVisible] = useState(false);
   const baseline = useRef<number | null>(null);
+  const openCount = useOpenCount(visible);
 
   useEffect(() => {
     if (!enabled) return;
@@ -32,7 +33,7 @@ export function FontSizeHud({ fontSize, enabled }: FontSizeHudProps) {
       <AnimatePresence>
         {visible && (
           <motion.div
-            key="hud"
+            key={openCount}
             initial={false}
             exit={CRT_EXIT}
             style={{ "--crt-duration": "280ms" } as React.CSSProperties}

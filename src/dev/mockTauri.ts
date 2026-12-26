@@ -224,12 +224,17 @@ const inputLog: { id: string; data: string }[] = [];
 /** ウィンドウを閉じる・URL を開くといった、アプリの外への操作 */
 const appLog: { cmd: string; url?: string; title?: string }[] = [];
 
+/** ウィンドウの見た目（素材・テーマ）を変える呼び出し */
+const windowLog: string[] = [];
+
 /** テストが変えられる、本物の Tauri でも起こる遅れ */
 const delays = {
   /** シェルの起動に掛かる時間。その間にペインの大きさが変わったり、閉じられたりする */
   start: 50,
   /** 次に保存するときだけ、この項目の書き込みを遅らせる */
   store: null as { key: string; ms: number } | null,
+  /** 次のシェルの起動を失敗させる */
+  failStart: false,
 };
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -248,6 +253,7 @@ export function installTauriMock() {
     log: ipcLog,
     inputs: inputLog,
     appLog,
+    windowLog,
     delays,
     /** シェルの出力として任意の文字列を流す */
     raw: (id: string, text: string) => send(shells.get(id)!, text),
@@ -277,6 +283,12 @@ export function installTauriMock() {
             acked: 0,
           };
           ipcLog.push({ cmd, id, shell: sh.shell, size: `${cols}x${rows}` });
+          if (delays.failStart) {
+            delays.failStart = false;
+            return wait(delays.start).then(() => {
+              throw new Error("Failed to start shell: not found (mock)");
+            });
+          }
           // デモシナリオ（src/dev/demo.ts）では、ペインごとの台本を流す
           const script = DEMO?.scripts[id];
           if (script) {
@@ -355,6 +367,10 @@ export function installTauriMock() {
           return null;
         case "plugin:window|is_maximized":
           return false;
+        case "plugin:window|clear_effects":
+        case "plugin:window|set_theme":
+          windowLog.push(cmd);
+          return null;
         case "plugin:window|set_effects":
           // Mica の代わりに壁紙っぽいグラデーションを敷いて、半透明部分を確認できるようにする
           document.documentElement.style.background = args.value

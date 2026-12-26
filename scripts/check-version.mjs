@@ -9,8 +9,9 @@ const json = (path) => JSON.parse(read(path));
 const versions = {
   "package.json": json("package.json").version,
   "package-lock.json": json("package-lock.json").version,
+  "package-lock.json (packages)": json("package-lock.json").packages[""].version,
   "src-tauri/tauri.conf.json": json("src-tauri/tauri.conf.json").version,
-  "src-tauri/Cargo.toml": read("src-tauri/Cargo.toml").match(/^version = "(.+)"$/m)?.[1],
+  "src-tauri/Cargo.toml": read("src-tauri/Cargo.toml").match(/^\[package\]\n(?:(?!\[).*\n)*?version = "(.+)"$/m)?.[1],
   "src-tauri/Cargo.lock": read("src-tauri/Cargo.lock").match(/name = "elecxterm"\nversion = "(.+)"/)?.[1],
 };
 const tag = process.argv[2];

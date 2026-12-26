@@ -24,6 +24,12 @@ function waitForAnimation(el: Element, name: string, timeoutMs: number): Promise
   });
 }
 
+/**
+ * 見せるだけの演出で、終了の通知が来ないとき（途中で要素が外れた等）に片付けるまでの余裕。
+ * 混んでいると始まりが数百 ms 遅れるので、短いと演出を途中で打ち切ってしまう。
+ */
+const CLEANUP_SLACK_MS = 1500;
+
 function withDuration(el: HTMLElement, ms: number, delayMs = 0) {
   el.style.setProperty("--crt-duration", `${ms}ms`);
   el.style.setProperty("--crt-delay", `${delayMs}ms`);
@@ -58,6 +64,8 @@ const beginFlash = latestOnly();
 export async function powerOff(el: Element | null, ms = 340): Promise<void> {
   if (!(el instanceof HTMLElement) || prefersReducedMotion()) return;
   const isLatest = beginPower(el);
+  // 電源オンの途中だったら、その演出はここで終わり（後片付けは最後に掛けた演出だけが行う）
+  el.classList.remove("crt-on");
   withDuration(el, ms);
   el.classList.add("crt-off", "crt-beam");
   await waitForAnimation(el, "crt-power-off", ms + 120);
@@ -75,7 +83,7 @@ export function powerOn(el: Element | null, ms = 420, delayMs = 0) {
   void el.offsetWidth;
   withDuration(el, ms, delayMs);
   el.classList.add("crt-on");
-  void waitForAnimation(el, "crt-power-on", ms + delayMs + 120).then(() => {
+  void waitForAnimation(el, "crt-power-on", ms + delayMs + CLEANUP_SLACK_MS).then(() => {
     if (isLatest()) clear(el, "crt-on");
   });
 }
@@ -87,7 +95,7 @@ export function flash(el: Element | null) {
   el.classList.remove("crt-flash");
   void el.offsetWidth;
   el.classList.add("crt-flash");
-  void waitForAnimation(el, "crt-flash", 400).then(() => {
+  void waitForAnimation(el, "crt-flash", CLEANUP_SLACK_MS).then(() => {
     if (isLatest()) el.classList.remove("crt-flash");
   });
 }

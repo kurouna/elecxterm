@@ -25,7 +25,8 @@ so use them only if the plain commands can't find the toolchain. `src-tauri/icon
 `npx tauri icon ./public/app-icon.svg` once before the first Rust build.
 
 No linter is configured; TypeScript strict mode is the only static check. CI (`.github/workflows/ci.yml`)
-runs the type-check, `cargo test` and the e2e suite on every push to main and PR, and before a release;
+runs the type-check, `cargo test` and the e2e suite only when a `vX.Y.Z` tag is pushed, before the release
+build (`release.yml` calls it), so run them locally before pushing;
 `scripts/check-version.mjs` fails if the version differs between files or from the tag.
 
 ## Where things live

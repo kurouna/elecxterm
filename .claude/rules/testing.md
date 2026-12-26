@@ -18,9 +18,12 @@ the installed Edge (`channel: "msedge"`). Run it after touching tab, pane or key
   output), `flow`, `emit` (Tauri events) and `appLog`; `window.__ELECXTERM_REGISTRY__` (dev only) exposes
   terminals and snapshots. Keep the mock as strict as Tauri: it rejects `undefined` store values.
 - The mock registers a PTY only once it has "started" (`delays.start`), and output may arrive before that,
-  as with real shells. `delays.store` slows one store write.
+  as with real shells. `delays.store` slows one store write, and `delays.failStart`
+  makes the next shell fail to start.
 - `e2e/unit.spec.ts` tests pure functions in Node, without a page.
 - `e2e/regressions.spec.ts` and `e2e/review.spec.ts` hold one test per fixed bug. Write it first and see it fail.
+- Before `page.reload()`, wait for the save with `expect.poll(() => stored(page, …))`, not a fixed time. To
+  check that something does *not* happen, first wait for the event that would cause it.
 - Don't dynamic-import app modules from a test: after HMR that yields a second module instance.
 - `expectNoLeakedShells` asserts that live PTYs match the panes on screen.
 - `e2e/terminal-recovery.spec.ts` crashes Edge's GPU process (CDP `Browser.crashGpuProcess`, with a fresh

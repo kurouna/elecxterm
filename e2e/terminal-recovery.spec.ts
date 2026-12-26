@@ -137,6 +137,12 @@ test("output that overflows xterm's write buffer does not silence the pane for g
   await waitForPrompt(page, pane);
   // 60 MB を一気に流す。xterm は処理待ちが 50 MB を超えた分を例外で捨てる
   await runCommand(page, "flood 60");
+  // 上限まで溜まっている間は、続く出力も捨てられる（実機では Rust 側が待つので起きない）
+  const backlog = () => page.evaluate((id) => {
+    const { bytes, acked } = window.__ELECXTERM_MOCK__.flow(id);
+    return (bytes - acked) / 1024 / 1024;
+  }, pane);
+  await expect.poll(backlog, { timeout: 45_000 }).toBeLessThan(40);
   await runCommand(page, "echo STILL-HERE");
   await expect.poll(() => screenText(page, pane), { timeout: 45_000 }).toContain("STILL-HERE");
 });
