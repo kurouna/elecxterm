@@ -36,7 +36,7 @@ export function FontSizeHud({ fontSize, enabled }: FontSizeHudProps) {
             initial={false}
             exit={CRT_EXIT}
             style={{ "--crt-duration": "280ms" } as React.CSSProperties}
-            className="crt-on flex items-baseline gap-2 rounded-2xl border border-border-strong bg-bg-glass px-6 py-4 shadow-[var(--shadow-lg)] backdrop-blur-2xl"
+            className="crt-on flex items-baseline gap-2 rounded-2xl glass px-6 py-4 backdrop-blur-2xl"
           >
             <span className="font-mono text-[13px] text-tx-muted">Aa</span>
             <span className="font-mono text-[28px] font-semibold tabular-nums text-tx-primary">{fontSize}</span>

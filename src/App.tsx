@@ -13,7 +13,7 @@ import { runThemeTransition } from "./themeTransition";
 import { NotificationOverlay, Toast, ToastAction, ToastType } from "./components/NotificationOverlay";
 import { PaneActions, PaneActionsContext, PaneUi, PaneUiContext } from "./components/PaneContext";
 import { ptyBridge } from "./pty-bridge";
-import { useLayout, DEFAULT_FONT_SIZE, MAX_PANES } from "./hooks/useLayout";
+import { useLayout, DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, DEFAULT_PREFERENCES, MAX_PANES } from "./hooks/useLayout";
 import { useFileDrop } from "./hooks/useFileDrop";
 import { useKeybinds } from "./hooks/useKeybinds";
 import { useWindowMaterial } from "./hooks/useWindowMaterial";
@@ -370,6 +370,7 @@ function App() {
     if (!activeTab) return;
     setPrompt({
       title: "Rename tab",
+      confirmLabel: "Rename",
       description: "Leave empty to name the tab automatically after its active pane.",
       defaultValue: activeTab.renamed ? activeTab.name : "",
       placeholder: tabTitle(activeTab, paneStateStore.getAllStates()),
@@ -411,9 +412,29 @@ function App() {
     [layout.focusPane]
   );
 
+  /** 端末まわりの設定を既定に戻す。まとめて変わるので、取り消せるようにする */
+  const resetTerminalSettings = () => {
+    layout.updateFontFamily(DEFAULT_FONT_FAMILY);
+    layout.updateFontSize(DEFAULT_FONT_SIZE);
+    layout.updatePreferences(DEFAULT_PREFERENCES);
+    layout.setShowPaneHeaders(true);
+    notify("Terminal settings were reset", "success", {
+      action: {
+        label: "Undo",
+        run: () => {
+          layout.updateFontFamily(fontFamily);
+          layout.updateFontSize(fontSize);
+          layout.updatePreferences(preferences);
+          layout.setShowPaneHeaders(showPaneHeaders);
+        },
+      },
+    });
+  };
+
   // キーバインドの設定（既存のキーはすべて維持）
   useKeybinds({
     overlayOpen,
+    isMenuOpen: () => menuOpenRef.current,
     onCommandPalette: () => toggleOverlay({ kind: "palette" }),
     onPaneOverview: () => toggleOverlay({ kind: "overview", mode: "browse", direction: 1 }),
     onQuickSwitch: handleQuickSwitch,
@@ -437,18 +458,23 @@ function App() {
     onFontSizeReset: () => layout.updateFontSize(DEFAULT_FONT_SIZE),
   });
 
+  // tabs やアクティブペインに依る操作は、呼ばれた時点の最新のものを使う。
+  // 参照を変えないことで、フォーカスを移すたびに全ペインを描き直すのを防ぐ
+  const paneHandlers = { closePaneSafe, toggleZoomAnimated, movePaneToNewTabAnimated, closeFind };
+  const paneHandlersRef = useRef(paneHandlers);
+  paneHandlersRef.current = paneHandlers;
   const paneActions: PaneActions = useMemo(
     () => ({
       focusPane: layout.focusPane,
       splitPane: (paneId, direction, options) => void layout.splitPane(paneId, direction, options),
-      closePane: closePaneSafe,
-      toggleZoom: toggleZoomAnimated,
-      movePaneToNewTab: (paneId) => void movePaneToNewTabAnimated(paneId),
+      closePane: (paneId) => paneHandlersRef.current.closePaneSafe(paneId),
+      toggleZoom: (paneId) => paneHandlersRef.current.toggleZoomAnimated(paneId),
+      movePaneToNewTab: (paneId) => void paneHandlersRef.current.movePaneToNewTabAnimated(paneId),
       openFind,
-      closeFind,
+      closeFind: () => paneHandlersRef.current.closeFind(),
       updateRatio: layout.updateRatio,
     }),
-    [layout.focusPane, layout.splitPane, closePaneSafe, toggleZoomAnimated, movePaneToNewTabAnimated, openFind, closeFind, layout.updateRatio]
+    [layout.focusPane, layout.splitPane, openFind, layout.updateRatio]
   );
 
   const paneUi: PaneUi = useMemo(
@@ -585,6 +611,7 @@ function App() {
         tabs={tabs}
         activeTabId={activeTabId}
         homeDir={homeDir}
+        terminalTheme={effectiveTerminalTheme}
         onSelect={handleOverviewSelect}
         onClosePane={(paneId) => closePaneSafe(paneId, false)}
         suspended={confirm !== null}
@@ -613,7 +640,7 @@ function App() {
         onFontSizeChange={layout.updateFontSize}
         preferences={preferences}
         onPreferencesChange={layout.updatePreferences}
-        resolvedTheme={resolvedTheme}
+        onReset={resetTerminalSettings}
         micaSupported={micaSupported === true}
         showPaneHeaders={showPaneHeaders}
         onShowPaneHeadersChange={layout.setShowPaneHeaders}

@@ -13,6 +13,6 @@ key and use `e.code` where a binding must be layout-independent.
 
 `useKeybinds.ts` is table-driven on a single window capture listener. It also `preventDefault`s browser
 shortcuts (Ctrl+R/P/F/…, F5). While an overlay is open only `global` bindings fire, so the overlay gets
-the keys.
+the keys. While a tab menu is open (`isMenuOpen`) none fire.
 
 Display strings live in `src/keymap.ts`; keep the table and the strings in sync.

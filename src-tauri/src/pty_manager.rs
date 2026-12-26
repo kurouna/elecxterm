@@ -3,6 +3,7 @@ use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, NativePtySyste
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use crate::flow_control::FlowControl;
@@ -27,14 +28,20 @@ const NO_SHELL_INTEGRATION_ENV: &str = "ELECXTERM_NO_SHELL_INTEGRATION";
 ///
 /// を送らせるスクリプト。プロファイル（oh-my-posh 等）が定義した prompt を壊さないよう、
 /// 既存の関数を呼び出した結果の前後に付け足すだけにする。`$?` は最初に読まないと上書きされる。
+/// `$LASTEXITCODE` はコマンドレットが失敗しても前の外部コマンドの値のまま残るので、`$Error` に新しい
+/// エラーが積まれていれば（＝コマンドレットの失敗なら）使わずに 1 とする。
 /// 元の prompt も `$?` を見る（失敗を色で示すなど）ので、呼ぶ直前に失敗の状態へ戻しておく。
 const PWSH_INTEGRATION_SCRIPT: &str = r#"
 $global:__elecxtermPrompt = $function:prompt
 function global:prompt {
   $ok = $?
-  $code = if ($ok) { 0 } elseif ($global:LASTEXITCODE) { $global:LASTEXITCODE } else { 1 }
+  $err = if ($global:Error.Count) { $global:Error[0] }
+  $cmdletFailed = $null -ne $err -and -not [object]::ReferenceEquals($err, $global:__elecxtermError) -and
+    $err.FullyQualifiedErrorId -notmatch '^(NativeCommandError|ProgramExitedWithNonZeroCode)'
+  $code = if ($ok) { 0 } elseif ($global:LASTEXITCODE -and -not $cmdletFailed) { $global:LASTEXITCODE } else { 1 }
   if (-not $ok) { Write-Error 'failed' -ErrorAction Ignore }
   $out = & $global:__elecxtermPrompt
+  $global:__elecxtermError = if ($global:Error.Count) { $global:Error[0] }
   $e = [char]27
   $loc = $executionContext.SessionState.Path.CurrentLocation
   $cwd = if ($loc.Provider.Name -eq 'FileSystem') { "$e]9;9;$($loc.ProviderPath)$e\" } else { '' }
@@ -58,10 +65,9 @@ pub enum PtyError {
 /// 終了を検知しつつ、破棄時はいつでも kill できる。
 struct PtyInstance {
     writer: Mutex<Box<dyn Write + Send>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// PTY 本体と、最後に適用したサイズ (rows, cols)
+    master: Mutex<(Box<dyn MasterPty + Send>, (u16, u16))>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    /// 最後に適用したサイズ (rows, cols)
-    size: Mutex<(u16, u16)>,
     flow: Arc<FlowControl>,
 }
 
@@ -80,6 +86,8 @@ impl PtyInstance {
 pub struct PtyManager {
     // スレッドセーフなマップ。個別のキー操作で全体がロックされない
     instances: DashMap<String, Arc<PtyInstance>>,
+    /// `destroy_all` のたびに進む番号。起動の途中で読み直されたことを知るため
+    epoch: AtomicUsize,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -102,6 +110,7 @@ impl PtyManager {
     pub fn new() -> Self {
         PtyManager {
             instances: DashMap::new(),
+            epoch: AtomicUsize::new(0),
         }
     }
 
@@ -114,6 +123,7 @@ impl PtyManager {
         on_data: Channel<InvokeResponseBody>,
         on_exit: impl FnOnce(Option<u32>) + Send + 'static,
     ) -> Result<String, PtyError> {
+        let epoch = self.epoch.load(Ordering::SeqCst);
         // 同じ ID が残っているのはフロントがリロードされた場合だけ。古い PTY は
         // もう誰も出力を受け取れないので、破棄して作り直す。
         if self.instances.contains_key(&options.id) {
@@ -126,18 +136,27 @@ impl PtyManager {
         let rows = options.rows.unwrap_or(24).max(1);
         let cols = options.cols.unwrap_or(80).max(1);
         let requested_shell = options.shell.clone().unwrap_or_else(default_shell);
-        let cwd = options
-            .cwd
-            .clone()
-            .filter(|p| Path::new(p).is_dir())
-            .or_else(|| home_dir().map(|p| p.to_string_lossy().into_owned()));
+        let requested_cwd = options.cwd.clone();
 
-        type Spawned = (PtyPair, Box<dyn Child + Send>, String);
-        let (pair, child, shell) = tauri::async_runtime::spawn_blocking(move || -> Result<Spawned, String> {
-            let pty_system = NativePtySystem::default();
-            let pair = pty_system
+        struct Spawned {
+            master: Box<dyn MasterPty + Send>,
+            reader: Box<dyn Read + Send>,
+            writer: Box<dyn Write + Send>,
+            child: Box<dyn Child + Send>,
+            shell: String,
+        }
+        let Spawned { master, mut reader, writer, mut child, shell } = tauri::async_runtime::spawn_blocking(move || -> Result<Spawned, String> {
+            // 切断されたネットワークドライブでは確認に数秒掛かるので、ここ（blocking スレッド）で行う
+            let cwd = requested_cwd
+                .filter(|p| Path::new(p).is_dir())
+                .or_else(|| home_dir().map(|p| p.to_string_lossy().into_owned()));
+
+            let PtyPair { slave, master } = NativePtySystem::default()
                 .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
                 .map_err(|e| e.to_string())?;
+            // 失敗しうるものはシェルを起動する前に済ませ、起動したのに使えないシェルを残さない
+            let reader = master.try_clone_reader().map_err(|e| e.to_string())?;
+            let writer = master.take_writer().map_err(|e| e.to_string())?;
 
             // pwsh (PowerShell 7) が未インストールの環境では Windows PowerShell に落とす
             let mut candidates = vec![requested_shell.clone()];
@@ -147,8 +166,9 @@ impl PtyManager {
 
             let mut last_err = String::new();
             for shell in candidates {
-                match pair.slave.spawn_command(build_command(&shell, cwd.as_deref())) {
-                    Ok(child) => return Ok((pair, child as Box<dyn Child + Send>, shell)),
+                match slave.spawn_command(build_command(&shell, cwd.as_deref())) {
+                    // slave はここで閉じる（保持すると Unix では EOF が届かない）
+                    Ok(child) => return Ok(Spawned { master, reader, writer, child, shell }),
                     Err(e) => last_err = format!("{shell}: {e}"),
                 }
             }
@@ -158,27 +178,27 @@ impl PtyManager {
         .map_err(|e| PtyError::Internal("spawn_blocking".into(), e.to_string()))?
         .map_err(|e| PtyError::Internal("start shell".into(), e))?;
 
-        // 子プロセス起動後はスレーブ側を保持する必要がない（保持すると Unix では EOF が届かない）
-        drop(pair.slave);
-        let master = pair.master;
-        let mut reader = master
-            .try_clone_reader()
-            .map_err(|e| PtyError::Internal("clone reader".into(), e.to_string()))?;
-        let writer = master
-            .take_writer()
-            .map_err(|e| PtyError::Internal("take writer".into(), e.to_string()))?;
         let killer = child.clone_killer();
 
         let pty_id = options.id.clone();
         let instance = Arc::new(PtyInstance {
             writer: Mutex::new(writer),
-            master: Mutex::new(master),
+            master: Mutex::new((master, (rows, cols))),
             killer: Mutex::new(killer),
-            size: Mutex::new((rows, cols)),
             flow: Arc::new(FlowControl::default()),
         });
         let flow = Arc::clone(&instance.flow);
-        self.instances.insert(pty_id.clone(), instance);
+        if let Some(replaced) = self.instances.insert(pty_id.clone(), Arc::clone(&instance)) {
+            tauri::async_runtime::spawn_blocking(move || replaced.shut_down());
+        }
+        // 起動を待つ間にページが読み直されていたら、このシェルの受け手はもういない。
+        // 登録の後に見るので、destroy_all とどちらが先でも必ず片付く
+        if self.epoch.load(Ordering::SeqCst) != epoch {
+            self.instances.remove_if(&pty_id, |_, current| Arc::ptr_eq(current, &instance));
+            tauri::async_runtime::spawn_blocking(move || instance.shut_down());
+            return Err(PtyError::Internal("start shell".into(), "the page was reloaded".into()));
+        }
+        drop(instance);
 
         // 出力読み取りスレッド。ブロッキング read を専用スレッドで回すことで、
         // チャンクごとに tokio の blocking プールへタスクを投げるコストを避ける。
@@ -204,7 +224,6 @@ impl PtyManager {
 
         // 子プロセス終了監視スレッド。子プロセスを所有して wait() でブロックする
         // （kill は ChildKiller 経由で行えるのでロック競合は起きない）。
-        let mut child = child;
         let spawn_waiter = std::thread::Builder::new()
             .name(format!("pty-wait-{pty_id}"))
             .spawn(move || {
@@ -239,8 +258,8 @@ impl PtyManager {
         let instance = self.get_instance(id)?;
 
         tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-            let master = instance.master.lock();
-            let mut size = instance.size.lock();
+            let mut guard = instance.master.lock();
+            let (master, size) = &mut *guard;
             if *size == (rows, cols) {
                 return Ok(());
             }
@@ -265,7 +284,7 @@ impl PtyManager {
 
         tauri::async_runtime::spawn_blocking(move || instance.shut_down())
             .await
-        .map_err(|e| PtyError::Internal("spawn_blocking".into(), e.to_string()))
+            .map_err(|e| PtyError::Internal("spawn_blocking".into(), e.to_string()))
     }
 
     /// フロントが出力を処理し終えた量を受け取る（流量制御）
@@ -278,6 +297,7 @@ impl PtyManager {
     /// すべての PTY を破棄する。ページが読み直されると出力の受け手がいなくなり、
     /// 再起動したシェル（`_rN`）のように、誰も ID を知らない PTY も残るため。
     pub fn destroy_all(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         let ids: Vec<String> = self.instances.iter().map(|entry| entry.key().clone()).collect();
         for (_, instance) in ids.iter().filter_map(|id| self.instances.remove(id)) {
             tauri::async_runtime::spawn_blocking(move || instance.shut_down());
@@ -497,15 +517,29 @@ mod tests {
             }
             Ok(())
         });
-        let options = PtyCreateOptions {
+        create_cmd(manager, id, channel, |_| {}).expect("create");
+        received
+    }
+
+    #[cfg(windows)]
+    fn create_cmd(
+        manager: &PtyManager,
+        id: &str,
+        channel: Channel<InvokeResponseBody>,
+        on_exit: impl FnOnce(Option<u32>) + Send + 'static,
+    ) -> Result<String, PtyError> {
+        tauri::async_runtime::block_on(manager.create_pty(cmd_options(id), channel, on_exit))
+    }
+
+    #[cfg(windows)]
+    fn cmd_options(id: &str) -> PtyCreateOptions {
+        PtyCreateOptions {
             id: id.into(),
             cwd: None,
             shell: Some("cmd.exe".into()),
             rows: Some(30),
             cols: Some(120),
-        };
-        tauri::async_runtime::block_on(manager.create_pty(options, channel, |_| {})).expect("create");
-        received
+        }
     }
 
     /// 受け手が処理しきれない間は出力を溜め込まず、処理が進めば続きが流れること
@@ -556,6 +590,63 @@ mod tests {
         assert_eq!(manager.instances.len(), 2);
         manager.destroy_all();
         assert_eq!(manager.instances.len(), 0);
+    }
+
+    /// 起動の途中でページが読み直されたら、そのシェルも残さないこと
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn a_reload_while_starting_leaves_no_shell_behind() {
+        let manager = PtyManager::new();
+        let mut creating = std::pin::pin!(manager.create_pty(cmd_options("p"), Channel::new(|_| Ok(())), |_| {}));
+        // シェルの起動を頼んで待ち始めるところまで進めてから、読み直しを起こす
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(creating.as_mut().poll(&mut context).is_pending());
+        manager.destroy_all();
+        let result = tauri::async_runtime::block_on(creating);
+        assert_eq!(manager.instances.len(), 0, "a shell of the old page was kept");
+        assert!(result.is_err());
+    }
+
+    /// 同じ ID で同時に作られても、置き換えられた方は片付けられ、待っている読み取りも残らないこと
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn a_replaced_shell_is_shut_down() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let manager = Arc::new(PtyManager::new());
+        let exits = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let (manager, exits) = (Arc::clone(&manager), Arc::clone(&exits));
+                std::thread::spawn(move || {
+                    let on_exit = move |_| {
+                        exits.fetch_add(1, Ordering::SeqCst);
+                    };
+                    create_cmd(&manager, "same", Channel::new(|_| Ok(())), on_exit).is_ok()
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| drop(t.join()));
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(manager.instances.len(), 1);
+        assert_eq!(exits.load(Ordering::SeqCst), 1, "the replaced shell is still running");
+    }
+
+    /// コマンドレットの失敗を、前に実行した外部コマンドの終了コードで報告しないこと
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn powershell_does_not_report_a_stale_exit_code() {
+        for shell in ["powershell.exe", powershell()] {
+            let out = run_shell(shell, "cmd /c exit 3\rGet-Item C:\\no-such-file\rcmd /c exit 4\rcmd /c exit 4\rexit\r");
+            let codes: Vec<&str> = out
+                .split("\x1b]133;D;")
+                .skip(1)
+                .map(|rest| rest.split('\x1b').next().unwrap_or_default())
+                .collect();
+            assert_eq!(codes, ["0", "3", "1", "4", "4"], "{shell}: {out:?}");
+        }
     }
 
     #[cfg(windows)]

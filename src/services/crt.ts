@@ -36,43 +36,65 @@ function clear(el: HTMLElement, ...classes: string[]) {
 }
 
 /**
+ * 同じ要素に重ねて掛けたとき、前の演出の後片付けが新しい演出を途中で止めないように、
+ * 最後に掛けた演出かどうかを調べる関数を返す。
+ */
+function latestOnly() {
+  const latest = new WeakMap<HTMLElement, symbol>();
+  return (el: HTMLElement) => {
+    const token = Symbol();
+    latest.set(el, token);
+    return () => latest.get(el) === token;
+  };
+}
+const beginPower = latestOnly();
+const beginFlash = latestOnly();
+
+/**
  * 電源オフ: 絵が横線に潰れて点になって消える。終わったら resolve する。
  * 呼び出し側はその後で要素を取り除くこと。取り除かれなかった場合に備え、
  * 少し後でクラスを外して元に戻す（見えないまま残らないように）。
  */
 export async function powerOff(el: Element | null, ms = 340): Promise<void> {
   if (!(el instanceof HTMLElement) || prefersReducedMotion()) return;
+  const isLatest = beginPower(el);
   withDuration(el, ms);
   el.classList.add("crt-off", "crt-beam");
   await waitForAnimation(el, "crt-power-off", ms + 120);
   window.setTimeout(() => {
-    if (el.isConnected) clear(el, "crt-off", "crt-beam");
+    if (isLatest()) clear(el, "crt-off", "crt-beam");
   }, 200);
 }
 
 /** 電源オン: 横線から開く。既に再生中なら頭から再生し直す */
 export function powerOn(el: Element | null, ms = 420, delayMs = 0) {
   if (!(el instanceof HTMLElement) || prefersReducedMotion()) return;
-  el.classList.remove("crt-on");
+  const isLatest = beginPower(el);
+  el.classList.remove("crt-on", "crt-off", "crt-beam");
   // クラスを付け直してもアニメーションは再開しないので、リフローを挟んで再始動させる
   void el.offsetWidth;
   withDuration(el, ms, delayMs);
   el.classList.add("crt-on");
-  void waitForAnimation(el, "crt-power-on", ms + delayMs + 120).then(() => clear(el, "crt-on"));
+  void waitForAnimation(el, "crt-power-on", ms + delayMs + 120).then(() => {
+    if (isLatest()) clear(el, "crt-on");
+  });
 }
 
 /** タブ切り替えなどの一瞬の明滅 */
 export function flash(el: Element | null) {
   if (!(el instanceof HTMLElement) || prefersReducedMotion() || tabFlashSuppressed()) return;
+  const isLatest = beginFlash(el);
   el.classList.remove("crt-flash");
   void el.offsetWidth;
   el.classList.add("crt-flash");
-  void waitForAnimation(el, "crt-flash", 400).then(() => el.classList.remove("crt-flash"));
+  void waitForAnimation(el, "crt-flash", 400).then(() => {
+    if (isLatest()) el.classList.remove("crt-flash");
+  });
 }
 
 /** ペイン・タブの DOM 要素 */
-export const paneElement = (paneId: string) => document.querySelector(`.pane[data-pane-id="${paneId}"]`);
-export const tabContentElement = (tabId: string) => document.querySelector(`[data-tab-content="${tabId}"]`);
+export const paneElement = (paneId: string) => document.querySelector(`.pane[data-pane-id="${CSS.escape(paneId)}"]`);
+export const tabContentElement = (tabId: string) => document.querySelector(`[data-tab-content="${CSS.escape(tabId)}"]`);
 
 /**
  * FLIP: 要素を「直前の位置・大きさ」から今の位置へ飛ばす（ペインのズーム）。

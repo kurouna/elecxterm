@@ -22,6 +22,8 @@ interface FakeShell {
   line: string;
   channel: Channel<ArrayBuffer>;
   timer: number | null;
+  /** 破棄された（もう何も送らない） */
+  closed: boolean;
   lastExit: number;
   /** Channel に送った数（次の番号） */
   sent: number;
@@ -31,9 +33,15 @@ interface FakeShell {
 }
 
 const shells = new Map<string, FakeShell>();
-const store = new Map<string, unknown>(
-  Object.entries(JSON.parse(localStorage.getItem("elecxterm-mock-store") ?? "{}"))
-);
+const store = new Map<string, unknown>(Object.entries(readStore()));
+
+function readStore(): Record<string, unknown> {
+  try {
+    return JSON.parse(localStorage.getItem("elecxterm-mock-store") ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
 
 function send(sh: FakeShell, text: string) {
   deliver(sh, encoder.encode(text).buffer as ArrayBuffer);
@@ -44,6 +52,7 @@ function send(sh: FakeShell, text: string) {
  * そこで順番が止まり、以後の出力が届かなくなるところまで実機と同じになる。
  */
 function deliver(sh: FakeShell, message: ArrayBuffer) {
+  if (sh.closed) return;
   const internals = (window as unknown as {
     __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void };
   }).__TAURI_INTERNALS__;
@@ -213,10 +222,23 @@ const ipcLog: { cmd: string; id?: string; shell?: string; size?: string }[] = []
 /** PTY へ書き込まれた入力（win32-input-mode の列もそのまま） */
 const inputLog: { id: string; data: string }[] = [];
 /** ウィンドウを閉じる・URL を開くといった、アプリの外への操作 */
-const appLog: { cmd: string; url?: string }[] = [];
+const appLog: { cmd: string; url?: string; title?: string }[] = [];
 
-/** 本物のシェルの起動には時間が掛かる。その間にペインの大きさが変わることもある */
-const started = (shell: string) => new Promise<string>((resolve) => setTimeout(() => resolve(shell), 50));
+/** テストが変えられる、本物の Tauri でも起こる遅れ */
+const delays = {
+  /** シェルの起動に掛かる時間。その間にペインの大きさが変わったり、閉じられたりする */
+  start: 50,
+  /** 次に保存するときだけ、この項目の書き込みを遅らせる */
+  store: null as { key: string; ms: number } | null,
+};
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** 本物と同じく、起動が終わって初めて ID で操作できるようになる（それまでの破棄は空振りする） */
+async function started(sh: FakeShell): Promise<string> {
+  await wait(delays.start);
+  shells.set(sh.id, sh);
+  return sh.shell;
+}
 
 export function installTauriMock() {
   (window as unknown as { __ELECXTERM_MOCK__: unknown }).__ELECXTERM_MOCK__ = {
@@ -226,6 +248,7 @@ export function installTauriMock() {
     log: ipcLog,
     inputs: inputLog,
     appLog,
+    delays,
     /** シェルの出力として任意の文字列を流す */
     raw: (id: string, text: string) => send(shells.get(id)!, text),
     /** PTY が送ったバイト数と、処理済みと知らされたバイト数 */
@@ -247,19 +270,19 @@ export function installTauriMock() {
             line: "",
             channel: args.onData,
             timer: null,
+            closed: false,
             lastExit: 0,
             sent: 0,
             bytes: 0,
             acked: 0,
           };
-          shells.set(id, sh);
           ipcLog.push({ cmd, id, shell: sh.shell, size: `${cols}x${rows}` });
           // デモシナリオ（src/dev/demo.ts）では、ペインごとの台本を流す
           const script = DEMO?.scripts[id];
           if (script) {
             setTimeout(() => send(sh, script.initial), 40);
             script.later?.forEach(({ delay, text }) => setTimeout(() => send(sh, text), delay));
-            return started(sh.shell);
+            return started(sh);
           }
           setTimeout(() => {
             // ConPTY は起動時に win32-input-mode を求める
@@ -271,8 +294,9 @@ export function installTauriMock() {
                 : "Microsoft Windows [Version 10.0.26200] (mock shell)\r\n(c) Microsoft Corporation. All rights reserved.\r\n\r\n"
             );
             prompt(sh);
-          }, 60);
-          return started(sh.shell);
+            // 本物と同じく、最初の出力は起動の完了より先に届くことがある
+          }, Math.max(0, delays.start - 10));
+          return started(sh);
         }
         case "write_pty": {
           const sh = shells.get(args.id);
@@ -283,12 +307,15 @@ export function installTauriMock() {
         case "destroy_pty": {
           ipcLog.push({ cmd, id: args.id });
           const sh = shells.get(args.id);
-          if (sh?.timer) window.clearInterval(sh.timer);
+          if (!sh) return null;
+          if (sh.timer !== null) window.clearInterval(sh.timer);
+          sh.closed = true;
           shells.delete(args.id);
           return null;
         }
         case "resize_pty": {
           const { id, rows, cols } = args.options;
+          if (!shells.has(id)) throw new Error(`PTY not found: ${id}`);
           ipcLog.push({ cmd, id, size: `${cols}x${rows}` });
           return null;
         }
@@ -309,6 +336,11 @@ export function installTauriMock() {
           // 本物の Tauri は、undefined の引数（JSON で消える）をエラーにする
           if (args.value === undefined) {
             throw new Error("invalid args `value` for command `set`: command set missing required key value");
+          }
+          if (delays.store?.key === args.key) {
+            const { ms } = delays.store!;
+            delays.store = null;
+            return wait(ms).then(() => void store.set(args.key, args.value));
           }
           store.set(args.key, args.value);
           return null;
@@ -335,7 +367,7 @@ export function installTauriMock() {
           console.info("[mock] start_dragging");
           return null;
         case "plugin:window|request_user_attention":
-          console.info("[mock] request_user_attention", args.value);
+          appLog.push({ cmd });
           return null;
         case "plugin:opener|open_url":
           appLog.push({ cmd, url: args.url });

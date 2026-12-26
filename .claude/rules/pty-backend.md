@@ -22,6 +22,13 @@ Kill goes through a cloned `ChildKiller`, so there is no polling and no lock con
 page reloads, since restarted shells (`_rN`) would otherwise be orphaned. `destroy_pty()` removes the entry from the DashMap, kills, and drops the instance on a blocking
 thread, because `ClosePseudoConsole` can block.
 
+Everything that can fail or touch a slow drive (cwd check, reader, writer) happens on the blocking thread
+**before** the shell is spawned, so an error leaves no shell. `epoch` counts `destroy_all` calls: a shell
+that was still starting when the page reloaded sees the change after registering and shuts itself down.
+
+`window_state_flags()` leaves out `VISIBLE`: the window-state plugin would otherwise show the window before
+the UI is ready (`revealWindow.ts` shows it).
+
 The reader pauses while the frontend is behind (`flow_control.rs`). Anything that tears a PTY down must go
 through `PtyInstance::shut_down`, which releases a paused reader first.
 
@@ -29,7 +36,8 @@ through `PtyInstance::shut_down`, which releases a paused reader first.
 installed app.
 
 Shell integration: cmd gets a `PROMPT` env prefixed with OSC 9;9; pwsh gets an `-EncodedCommand`
-wrapping `prompt` (it restores a failed `$?` before calling the user's prompt). `ELECXTERM_NO_SHELL_INTEGRATION` disables it.
+wrapping `prompt` (it restores a failed `$?` before calling the user's prompt, and reports 1 instead of the
+stale `$LASTEXITCODE` when a new `$Error` entry shows that a cmdlet failed). `ELECXTERM_NO_SHELL_INTEGRATION` disables it.
 
 `commands.rs` holds the Tauri IPC endpoints; they delegate to `PtyManager` and convert errors to strings
 for IPC serialization.

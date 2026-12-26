@@ -8,8 +8,13 @@ import { PaneVolatileState } from "./PaneStateStore";
 
 export type ShellKind = "cmd" | "pwsh" | "powershell" | "other";
 
+/** 実行ファイル名（フルパスでも名前だけにし、.exe を取る） */
+function shellName(shell?: string): string {
+  return basename(shell).replace(/\.exe$/i, "");
+}
+
 export function shellKind(shell?: string): ShellKind {
-  const name = (shell ?? "").split(/[\\/]/).pop()?.toLowerCase().replace(/\.exe$/, "") ?? "";
+  const name = shellName(shell).toLowerCase();
   if (name === "cmd") return "cmd";
   if (name === "pwsh") return "pwsh";
   if (name === "powershell") return "powershell";
@@ -26,7 +31,7 @@ export function shellLabel(shell?: string): string {
     case "powershell":
       return "PS";
     default:
-      return (shell ?? "sh").replace(/\.exe$/i, "").toUpperCase().slice(0, 4);
+      return (shellName(shell) || "sh").toUpperCase().slice(0, 4);
   }
 }
 
@@ -58,6 +63,8 @@ function meaningfulTitle(title?: string): string | undefined {
   if (dash) t = dash[1].trim();
   if (!t) return undefined;
   if (/(^|\\)(cmd|pwsh|powershell)(\.exe)?$/i.test(t)) return undefined;
+  // 起動した直後のタイトルは、どのシェルでも実行ファイルのパス
+  if (/^[A-Za-z]:\\[^:]*\.exe$/i.test(t)) return undefined;
   if (/^(Windows )?PowerShell( \d.*)?$/i.test(t)) return undefined;
   return t;
 }

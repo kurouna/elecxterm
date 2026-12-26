@@ -376,6 +376,7 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
   // ConPTY は PTY の起動時に求める。再起動では新しい PTY が求め直すので、resetShellState で落とす。
   let win32Input = false;
   const pressed = new PressedKeys();
+  terminal.textarea?.addEventListener("blur", () => pressed.clear());
   const inputMode = (set: boolean) => (params: (number | number[])[]) => {
     const change = win32ModeChange(params, set);
     if (change !== undefined) win32Input = change;
@@ -429,8 +430,9 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
     // プロンプト上での Enter をコマンド開始とみなす（入力行は送信前に読む）
     if (promptEnd && !running && keys.enter) startCommand();
     // ready を経由することで、PTY 起動前に打たれたキーも順序どおり送られる
-    entry.ready.then((ok) => {
-      if (ok) ptyBridge.write(entry.ptyId, data).catch(() => {});
+    const { ready, ptyId } = entry;
+    ready.then((ok) => {
+      if (ok) ptyBridge.write(ptyId, data).catch(() => {});
     });
   };
   const dataDisposable = terminal.onData((data) =>
@@ -548,6 +550,7 @@ function startPty(entry: InternalEntry) {
     try {
       // 終了イベントは起動直後に飛んでくることもあるので、PTY 生成前に購読しておく
       unlistenExit = await ptyBridge.onExit(ptyId, (code) => {
+        if (disposed) return;
         // 終了したシェルからは OSC 133;A が来ない。`exit` などを実行中のまま残すと、閉じるときに確認が出てしまう
         entry.resetShellState();
         paneStateStore.update(paneId, { status: "exited", exitCode: code, runningCommand: undefined });
@@ -564,6 +567,8 @@ function startPty(entry: InternalEntry) {
       const { shell, dispose } = await ptyBridge.create(
         { id: ptyId, cwd: entry.cwd, shell: entry.shell, ...size },
         (data) => {
+          // 起動の完了を待つ間に閉じたペインにも出力は届く。受け取ると、消した状態を作り直してしまう
+          if (disposed) return;
           received += data.byteLength;
           try {
             terminal.write(data, () => onProcessed(data.byteLength));
@@ -715,5 +720,7 @@ if (import.meta.env.DEV) {
   (window as unknown as { __ELECXTERM_REGISTRY__: unknown }).__ELECXTERM_REGISTRY__ = {
     getTerminalSnapshot,
     getTerminal: (paneId: string) => entries.get(paneId)?.terminal,
+    /** 状態を持っているペイン。閉じたペインが残っていないかを見る */
+    paneStateIds: () => Object.keys(paneStateStore.getAllStates()),
   };
 }

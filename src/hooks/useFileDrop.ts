@@ -1,11 +1,8 @@
 import { useEffect, useRef } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { paneStateStore } from "../services/PaneStateStore";
 import { pasteToTerminal } from "../services/terminalRegistry";
-
-/** 空白やシェルの特殊文字を含むパスだけを引用符で囲む */
-function quotePath(path: string): string {
-  return /[\s&()^;,='`]/.test(path) ? `"${path}"` : path;
-}
+import { quotePath } from "../shells";
 
 /** ファイルを落としたペインに、そのパスを入力する（Windows Terminal と同じ） */
 export function useFileDrop({ enabled, focusPane }: { enabled: boolean; focusPane: (paneId: string) => void }) {
@@ -23,7 +20,8 @@ export function useFileDrop({ enabled, focusPane }: { enabled: boolean; focusPan
       const paneId = pane?.dataset.paneId;
       if (!paneId) return;
       ref.current.focusPane(paneId);
-      pasteToTerminal(paneId, payload.paths.map(quotePath).join(" "));
+      const { shell } = paneStateStore.getPaneState(paneId);
+      pasteToTerminal(paneId, payload.paths.map((path) => quotePath(path, shell)).join(" "));
     });
     return () => {
       unlisten.then((fn) => fn()).catch(() => {});

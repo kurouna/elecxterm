@@ -12,7 +12,7 @@ open the matching files.
 npm run dev          # Vite only, port 1420. In a plain browser Tauri IPC is mocked with a fake shell
                      # (src/dev/mockTauri.ts, dev-only), so the UI can be exercised without Rust.
 npm run tauri dev    # full dev build — use this to test real terminal behaviour
-npm run build        # TypeScript type-check + Vite bundle
+npm run build        # type-check (app, configs and e2e) + Vite bundle; `npm run typecheck` alone also works
 npm run tauri build  # release installer (.msi / .exe)
 npm run test:e2e     # Playwright suite in e2e/ against the dev server + IPC mock (Edge)
 cargo test           # Rust unit tests (run in src-tauri/)
@@ -22,9 +22,11 @@ This machine has rustup (stable-msvc) and VS 2022 Build Tools; `cargo` lives in
 `%USERPROFILE%\.cargo\bin` — open a new shell if it isn't on PATH. `./dev.ps1` and `./build_fix.ps1` wrap
 `tauri dev` / `cargo build` with `PATH`/`INCLUDE`/`LIB` set for a VS 2026 install from another machine,
 so use them only if the plain commands can't find the toolchain. `src-tauri/icons` is gitignored: run
-`npx tauri icon ./app-icon.svg` once before the first Rust build.
+`npx tauri icon ./public/app-icon.svg` once before the first Rust build.
 
-No linter is configured; TypeScript strict mode is the only static check.
+No linter is configured; TypeScript strict mode is the only static check. CI (`.github/workflows/ci.yml`)
+runs the type-check, `cargo test` and the e2e suite on every push to main and PR, and before a release;
+`scripts/check-version.mjs` fails if the version differs between files or from the tag.
 
 ## Where things live
 
@@ -35,7 +37,7 @@ No linter is configured; TypeScript strict mode is the only static check.
 | `src/services/terminalRegistry.ts` | xterm + PTY lifecycle outside React, keyed by pane id |
 | `src/services/PaneStateStore.ts` | volatile pane state (status, cwd, activity), focus, MRU |
 | `src/services/paneInfo.ts` | pure tree-walking and title/path helpers — reuse, don't re-implement |
-| `src/shells.ts` | shell executables and the new-tab choices — don't hard-code shell names |
+| `src/shells.ts` | shell executables, the new-tab choices and path quoting per shell — don't hard-code shell names |
 | `src/pty-bridge.ts` | thin wrapper over the Tauri `invoke()` PTY commands |
 | `src/components/` | `TerminalPane` (host only), `SplitLayout`, `TitleBar`/`TabBar`, overlays |
 | `src/hooks/useKeybinds.ts` + `src/keymap.ts` | global shortcuts and their display strings |
@@ -60,7 +62,9 @@ No linter is configured; TypeScript strict mode is the only static check.
 - **Keep Tauri versions in lockstep**: `tauri build` fails if an npm `@tauri-apps/*` package and its Rust
   crate differ in major.minor. `cargo test`/`cargo build` don't check this, so after touching either
   lockfile run `npm run tauri build` (or `npx tauri info`) before tagging.
-- **CSP is disabled** (`"security": { "csp": null }`): add no external script sources, and keep UI fonts
+- **A strict CSP is set** in `tauri.conf.json` (scripts from the app only, IPC as the only connection;
+  inline styles are allowed because React and xterm need them). It applies to built apps only, not to
+  `tauri dev`, so check a release build after changing it. Add no external sources, and keep UI fonts
   to system fonts so the app works offline.
 - **Assets**: everything in `public/` ships inside the app — README screenshots belong in
   `docs/screenshots/`.

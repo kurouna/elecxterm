@@ -43,7 +43,7 @@ export class ErrorBoundary extends Component<Props, State> {
         </pre>
         <button
           onClick={this.handleReload}
-          className="rounded bg-accent px-4 py-1.5 text-[12px] font-medium text-white"
+          className="rounded bg-accent px-4 py-1.5 text-[12px] font-medium text-accent-contrast"
         >
           Reload
         </button>

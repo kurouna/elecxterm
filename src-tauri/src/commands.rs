@@ -48,8 +48,10 @@ pub async fn resize_pty(
 /// アプリ自体のカレントディレクトリはインストール先や System32 になりうるため使わない。
 #[tauri::command]
 pub async fn get_default_cwd() -> Result<String, String> {
-    home_dir()
-        .or_else(|| std::env::current_dir().ok())
+    // ホームがネットワーク上にあると確認に時間が掛かるので、非同期のワーカーを塞がない
+    tauri::async_runtime::spawn_blocking(|| home_dir().or_else(|| std::env::current_dir().ok()))
+        .await
+        .map_err(|e| e.to_string())?
         .map(|p| p.to_string_lossy().into_owned())
         .ok_or_else(|| "Failed to resolve default directory".to_string())
 }

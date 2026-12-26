@@ -46,15 +46,20 @@ export function useWindowMaterial(material: WindowMaterial, theme: Theme): boole
       return;
     }
 
+    let stale = false;
     root.dataset.material = effective;
     // "system" のときは null（OS に追従）にしておくと、WebView の prefers-color-scheme も固定されない
     win.setTheme(theme === "system" ? null : theme).catch(() => {});
     win
       .setEffects({ effects: [effective === "tabbed" ? Effect.Tabbed : Effect.Mica] })
       .catch(() => {
-        // 適用できなければ半透明の CSS も戻す（背景が素通しになるのを防ぐ）
-        delete root.dataset.material;
+        // 適用できなければ半透明の CSS も戻す（背景が素通しになるのを防ぐ）。
+        // その間に別の素材へ切り替えていたら、そちらの分は消さない
+        if (!stale) delete root.dataset.material;
       });
+    return () => {
+      stale = true;
+    };
   }, [effective, theme, supported]);
 
   return supported;

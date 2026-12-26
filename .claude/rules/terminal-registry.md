@@ -26,7 +26,8 @@ and renders the header, find bar and exit banner — it must not own the lifecyc
   Through xterm's text ConPTY guessed keys back on a US layout: Ctrl+Space (NUL) reached Windows Emacs
   `-nw` as `C-"` on a JIS keyboard, and Ctrl+/ and Ctrl+. sent nothing. Copy/paste keys are handled
   first; IME composition, dead keys, AltGr and Shift+Insert stay xterm's text. Modifiers alone are not
-  sent, and a release only for a key whose press was sent (a shortcut's key sends nothing). Both input
+  sent, and a release only for a key whose press was sent (a shortcut's key sends nothing); losing focus
+  forgets the pressed keys. Both input
   paths go through one `input()`, which keeps Enter's restart and command-start handling. The mode is
   dropped with the shell state on exit and restart; the new PTY asks again.
 
@@ -36,6 +37,9 @@ and renders the header, find bar and exit banner — it must not own the lifecyc
 `getWindowsBuild`. Output streams
 over a Tauri `Channel<ArrayBuffer>` passed into `create` (raw bytes — no JSON array encoding); exit is
 the event `pty-exit-{id}` with `{ code }`; `create` resolves to the shell actually launched.
+
+A pane can close while its shell is still starting, and output still arrives then: handlers check
+`disposed`, or they would bring the deleted pane state back.
 
 **The channel handler must never throw.** A Tauri `Channel` handles messages by index, so one throw
 stops it at that index for good: every later chunk queues and the pane goes silent. xterm's `write`

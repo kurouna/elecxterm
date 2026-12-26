@@ -131,7 +131,7 @@ export function TabBar({
   // アクティブタブを常に見える位置へ
   useEffect(() => {
     scrollRef.current
-      ?.querySelector(`[data-tab-id="${activeTabId}"]`)
+      ?.querySelector(`[data-tab-id="${CSS.escape(activeTabId)}"]`)
       ?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
   }, [activeTabId]);
 
@@ -145,19 +145,37 @@ export function TabBar({
     if (x !== menu.x || y !== menu.y) setMenu({ ...menu, x: Math.max(8, x), y: Math.max(8, y) });
   }, [menu]);
 
-  // メニューのキー操作: 開いたら先頭の項目を選び、矢印で移動、Enter で実行、Esc / Tab で閉じる
-  const menuOpen = menu !== null;
+  const menuTab = menu?.tabId ? tabs.find((t) => t.id === menu.tabId) : undefined;
+  /** 対象のタブが無くなったメニューは出さない（背景だけが残って操作できなくなる） */
+  const menuOpen = menu !== null && (menu.kind === "new" || menuTab !== undefined);
+  useEffect(() => {
+    if (menu && !menuOpen) setMenu(null);
+  }, [menu, menuOpen]);
+
+  // メニューのキー操作: 開いたら先頭の項目を選び、上下で移動、Enter で実行、Esc / Tab で閉じる。
+  // 横に並んだ項目（色）は上下では 1 行として通り過ぎ、左右でその中を動く
   useEffect(() => {
     if (!menuOpen) return;
     onMenuOpenChange(true);
-    const items = () => [...(menuRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
-    items()[0]?.focus();
+    const buttons = (root: Element | null | undefined) => [
+      ...(root?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? []),
+    ];
+    const rowOf = (el: Element | null | undefined) => el?.closest("[data-menu-row]");
+    const rows = () => buttons(menuRef.current).filter((el) => !rowOf(el) || buttons(rowOf(el))[0] === el);
+    rows()[0]?.focus();
     const onKey = (e: KeyboardEvent) => {
-      const list = items();
-      const index = list.indexOf(document.activeElement as HTMLElement);
+      const active = document.activeElement as HTMLElement;
+      const row = buttons(rowOf(active));
+      const list = rows();
+      const step = (items: HTMLElement[], from: HTMLElement, delta: number) => {
+        const index = items.indexOf(from);
+        items[index === -1 ? 0 : (index + delta + items.length) % items.length]?.focus();
+      };
       if (e.key === "Escape" || e.key === "Tab") setMenu(null);
-      else if (e.key === "ArrowDown" || e.key === "ArrowRight") list[(index + 1) % list.length]?.focus();
-      else if (e.key === "ArrowUp" || e.key === "ArrowLeft") list[(Math.max(index, 0) - 1 + list.length) % list.length]?.focus();
+      else if (e.key === "ArrowDown") step(list, row[0] ?? active, 1);
+      else if (e.key === "ArrowUp") step(list, row[0] ?? active, -1);
+      else if (e.key === "ArrowRight") step(row, active, 1);
+      else if (e.key === "ArrowLeft") step(row, active, -1);
       else if (e.key === "Home") list[0]?.focus();
       else if (e.key === "End") list[list.length - 1]?.focus();
       else return;
@@ -175,7 +193,24 @@ export function TabBar({
     if (scrollRef.current) scrollRef.current.scrollLeft += e.deltaY + e.deltaX;
   };
 
-  const menuTab = menu?.tabId ? tabs.find((t) => t.id === menu.tabId) : undefined;
+  /** タブにフォーカスがあるときのキー: 左右・Home・End で隣のタブへフォーカスを移し、Enter・Space で開く */
+  const handleTabKeyDown = (e: React.KeyboardEvent, tab: Tab, index: number) => {
+    if (e.target !== e.currentTarget || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    const target = {
+      ArrowLeft: (index - 1 + tabs.length) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[e.key];
+    if (target !== undefined) {
+      e.preventDefault();
+      scrollRef.current?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(tabs[target].id)}"]`)?.focus();
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onTabSelect(tab.id);
+      onReturnFocus();
+    }
+  };
 
   return (
     <div data-tauri-drag-region className="flex h-full min-w-0 flex-1 items-end">
@@ -241,18 +276,13 @@ export function TabBar({
                 }}
                 onAnimationEnd={powerOnDone(tab.id)}
                 onDoubleClick={() => startRename(tab, states)}
-                onKeyDown={(e: React.KeyboardEvent) => {
-                  if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-                  e.preventDefault();
-                  onTabSelect(tab.id);
-                  onReturnFocus();
-                }}
+                onKeyDown={(e: React.KeyboardEvent) => handleTabKeyDown(e, tab, index)}
                 onContextMenu={(e: React.MouseEvent) => {
                   e.preventDefault();
                   setMenu({ x: e.clientX, y: e.clientY, tabId: tab.id, kind: "tab" });
                 }}
                 title={`${title}${info.count > 1 ? ` · ${info.count} panes` : ""}${index < 9 ? ` · Ctrl+Alt+${index + 1}` : ""}`}
-                className={`titlebar-no-drag group ${poweredTabs.has(tab.id) ? "" : "crt-on"} @container relative flex h-[32px] w-[200px] min-w-[84px] shrink select-none items-center gap-2 rounded-t-lg px-3 text-[12px] outline-none ${
+                className={`titlebar-no-drag group ${poweredTabs.has(tab.id) ? "" : "crt-on"} @container relative flex h-[32px] w-[200px] min-w-[84px] shrink select-none items-center gap-2 rounded-t-lg px-3 text-[12px] outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent ${
                   isActive
                     ? "bg-tab-active text-tx-primary"
                     : "text-tx-muted hover:bg-tx-primary/[0.05] hover:text-tx-secondary"
@@ -298,7 +328,11 @@ export function TabBar({
                     value={tempName}
                     onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => setTempName(e.target.value)}
+                    // 文字を選ぶ・貼り付けるための操作を、タブへの操作（名前変更・閉じる・メニュー）にしない
                     onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onAuxClick={(e) => e.stopPropagation()}
+                    onContextMenu={(e) => e.stopPropagation()}
                     onKeyDown={(e) => {
                       // IME 変換確定の Enter で確定させない（日本語入力での誤確定防止）
                       if (e.nativeEvent.isComposing) return;
@@ -331,6 +365,7 @@ export function TabBar({
                     type="button"
                     aria-label={`Close ${title}`}
                     onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       onTabClose(tab.id);
@@ -339,7 +374,7 @@ export function TabBar({
                       isActive
                         ? "opacity-60 hover:opacity-100"
                         : // 細いタブではホバー時だけ場所を取り、タイトルの幅を確保する（Chrome と同じ）
-                          "opacity-0 group-hover:opacity-60 @max-[120px]:hidden @max-[120px]:group-hover:flex"
+                          "opacity-0 focus-visible:opacity-100 group-hover:opacity-60 @max-[120px]:hidden @max-[120px]:group-hover:flex"
                     }`}
                   >
                     <X size={12} />
@@ -373,7 +408,7 @@ export function TabBar({
           後から描かれるペイン（xterm の canvas など）の下に隠れてしまう */}
       {createPortal(
         <AnimatePresence>
-          {menu && (
+          {menu && menuOpen && (
             <>
               <div
                 className="fixed inset-0 z-[900]"
@@ -389,7 +424,7 @@ export function TabBar({
                 initial={false}
                 exit={CRT_EXIT}
                 style={{ top: menu.y, left: menu.x, "--crt-duration": "260ms" } as React.CSSProperties}
-                className="crt-on titlebar-no-drag fixed z-[901] w-72 overflow-hidden rounded-lg border border-border-strong bg-bg-glass p-1 shadow-[var(--shadow-lg)] backdrop-blur-2xl"
+                className="crt-on titlebar-no-drag fixed z-[901] w-72 overflow-hidden rounded-lg glass p-1 backdrop-blur-2xl"
               >
                 {menu.kind === "new" ? (
                   shellChoices(defaultShell).map(({ id, shell, label, shortcut }) => (
@@ -414,9 +449,11 @@ export function TabBar({
                       )}
                       <div className="mx-1 my-1 border-t border-border-dim" />
                       <div className="px-2 pb-1 pt-0.5 text-[10.5px] text-tx-muted">Tab color</div>
-                      <div className="flex items-center gap-1.5 px-2 pb-1.5">
+                      <div data-menu-row role="group" aria-label="Tab color" className="flex items-center gap-1.5 px-2 pb-1.5">
                         <button
                           type="button"
+                          role="menuitemradio"
+                          aria-checked={!menuTab.color}
                           aria-label="Automatic color"
                           title="Automatic"
                           onClick={() => { onTabColor(menuTab.id, undefined); setMenu(null); }}
@@ -430,6 +467,8 @@ export function TabBar({
                           <button
                             key={color}
                             type="button"
+                            role="menuitemradio"
+                            aria-checked={menuTab.color === color}
                             aria-label={`${color} tab color`}
                             title={color}
                             onClick={() => { onTabColor(menuTab.id, color); setMenu(null); }}
@@ -490,7 +529,7 @@ function MenuItem({
       onClick={onClick}
       className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-[12px] text-tx-secondary transition-colors disabled:opacity-40 ${
         danger
-          ? "hover:bg-danger hover:text-white focus-visible:bg-danger focus-visible:text-white"
+          ? "hover:bg-danger hover:text-danger-contrast focus-visible:bg-danger focus-visible:text-danger-contrast"
           : "hover:bg-accent hover:text-accent-contrast focus-visible:bg-accent focus-visible:text-accent-contrast"
       }`}
     >

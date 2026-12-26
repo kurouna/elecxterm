@@ -1,12 +1,12 @@
 import { useState, useEffect } from "react";
-import { CornerDownLeft } from "lucide-react";
-import { Kbd, Overlay, PANEL_CLASS } from "./ui";
+import { DialogFooter, Overlay, PANEL_CLASS } from "./ui";
 
 export interface PromptRequest {
   title: string;
   description?: string;
   placeholder?: string;
   defaultValue?: string;
+  confirmLabel: string;
   onSubmit: (value: string) => void;
 }
 
@@ -23,13 +23,17 @@ export function Prompt({ request, onClose }: PromptProps) {
     if (request) setValue(request.defaultValue ?? "");
   }, [request]);
 
+  const submit = () => {
+    request?.onSubmit(value);
+    onClose();
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // IME 変換確定の Enter を送信として扱わない（日本語入力での誤送信防止）
     if (e.nativeEvent.isComposing) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      request?.onSubmit(value);
-      onClose();
+      submit();
     }
   };
 
@@ -54,17 +58,7 @@ export function Prompt({ request, onClose }: PromptProps) {
             className="h-9 w-full rounded-lg border border-border-strong bg-bg-main px-3 font-mono text-[13px] text-tx-primary outline-none focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-dim)] placeholder:text-tx-muted"
           />
         </div>
-        <div className="flex items-center justify-end gap-4 border-t border-border-dim bg-bg-surface/50 px-5 py-2 text-[11px] text-tx-muted">
-          <span className="flex items-center gap-1.5">
-            <kbd className="kbd">
-              <CornerDownLeft size={10} />
-            </kbd>
-            Confirm
-          </span>
-          <span className="flex items-center gap-1.5">
-            <Kbd keys="Esc" /> Cancel
-          </span>
-        </div>
+        <DialogFooter confirmLabel={request?.confirmLabel} onConfirm={submit} onCancel={onClose} />
       </div>
     </Overlay>
   );

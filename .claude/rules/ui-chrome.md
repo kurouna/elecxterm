@@ -31,7 +31,10 @@ after a 4 px move, so click and double-click still select and rename.
 reordering tabs makes React re-insert the DOM nodes, which would replay the animation, and
 framer-motion would then measure the squashed tab as its layout and leave it shifted vertically.
 
-Tab colors: `Tab.color` + `src/tabColors.ts` (`tabAccent`), shared by the tab bar and the overview.
+Tab colors: `Tab.color` + `src/tabColors.ts` (`tabAccent`), shared by the tab bar and the overview. Text in
+a tab's color uses `tabTextColor`, whose lightness depends on the theme.
+
+A control inside a tab or pane header must stop `dblclick` (rename / zoom) as well as `pointerdown`.
 
 ## Overlays
 
@@ -46,7 +49,7 @@ A pane never auto-focuses while an overlay is open — keystrokes would leak int
 
 The window chrome never keeps the keyboard: `returnFocus` in `App.tsx` runs after every click and gives
 focus back to the active terminal unless an overlay, a menu or a text field has it. Tab menus report
-through `onMenuOpenChange`.
+through `onMenuOpenChange`. In a menu, a row of buttons (`data-menu-row`) is one step for Up/Down.
 
 ## Theming
 
@@ -55,7 +58,12 @@ as `data-theme` on `<html>`; CSS variables are defined in `src/index.css` with T
 `theme.ts` builds the xterm theme from those variables (background, foreground `--term-fg`, cursor,
 selection, scrollbar) so UI and terminal stay in sync — only the ANSI 16 colors are defined in
 `theme.ts`. Terminal color presets are `TERMINAL_SCHEMES` / `applyScheme`; the pane body background
-follows the scheme background.
+follows the scheme background. Anything drawn over the terminal (find highlights, overview previews) takes
+its colors from the terminal theme, not the UI theme.
+
+Text needs a contrast of 4.5 on `--bg-main`, `--bg-surface` and `--bg-chrome` in both themes
+(`e2e/review.spec.ts` checks it); on `bg-danger` use `text-danger-contrast`. Floating panels share the
+`glass` utility.
 
 Theme switches go through `runThemeTransition` (`src/themeTransition.ts`). Terminal appearance is applied
 in a layout effect so the new View Transition snapshot already has the new colors — keep it that way.

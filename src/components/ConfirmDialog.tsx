@@ -1,5 +1,5 @@
 import { AlertTriangle, ClipboardPaste } from "lucide-react";
-import { Kbd, Overlay, PANEL_CLASS } from "./ui";
+import { DialogFooter, Overlay, PANEL_CLASS } from "./ui";
 
 export interface ConfirmRequest {
   title: string;
@@ -48,25 +48,7 @@ export function ConfirmDialog({ request, onClose }: ConfirmDialogProps) {
             )}
           </div>
         </div>
-        <div className="flex items-center justify-end gap-2 border-t border-border-dim bg-bg-surface/50 px-5 py-2.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex items-center gap-1.5 rounded-md px-3 py-1 text-[12.5px] text-tx-secondary hover:bg-tx-primary/[0.07] focus-visible:outline-2 focus-visible:outline-accent"
-          >
-            Cancel <Kbd keys="Esc" className="opacity-60" />
-          </button>
-          <button
-            type="button"
-            autoFocus
-            onClick={confirm}
-            className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-[12.5px] font-medium hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-              danger ? "bg-danger text-white" : "bg-accent text-accent-contrast"
-            }`}
-          >
-            {request?.confirmLabel} <Kbd keys="Enter" className="opacity-80" />
-          </button>
-        </div>
+        <DialogFooter confirmLabel={request?.confirmLabel} onConfirm={confirm} onCancel={onClose} danger={danger} autoFocus />
       </div>
     </Overlay>
   );

@@ -215,7 +215,7 @@ elecxterm は cmd と PowerShell の起動時に、プロンプトへ目に見�
 
 ```powershell
 npm install
-npx tauri icon ./app-icon.svg   # 初回のみ: アプリアイコンを生成（src-tauri/icons は Git 管理外）
+npx tauri icon ./public/app-icon.svg   # 初回のみ: アプリアイコンを生成（src-tauri/icons は Git 管理外）
 npm run tauri dev               # アプリとして起動
 ```
 
@@ -232,14 +232,14 @@ URL に `?demo=<scene>&theme=<dark|light>` を付けると、README のスクリ
 ### テストとビルド
 
 ```powershell
-npm run build                                      # TypeScript の型チェック + Vite ビルド
+npm run build                                      # 型チェック（アプリ・設定・e2e） + Vite ビルド
 cargo test --manifest-path src-tauri/Cargo.toml     # Rust のユニットテスト
 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored   # 実際の cmd / PowerShell でシェル統合を検証
 npm run test:e2e                                   # e2e テスト（Playwright + インストール済みの Edge）
 npm run tauri build                                # インストーラー（.msi / .exe）を生成
 ```
 
-e2e テスト（`e2e/`）は開発サーバーを自動で起動し、ブラウザ上で IPC をモックした状態で、タブやペインを開く・分割する・`Ctrl+Shift+W` で閉じる・新しいタブへ移す・ズームする・再読み込みで復元する、オーバービューやダイアログを開いて閉じる、といった操作を実際のキー入力で検証します。閉じたペインやタブのシェルがすべて破棄されていること（プロセスのリークが無いこと）も毎回確認します。
+e2e テスト（`e2e/`）は開発サーバーを自動で起動し、ブラウザ上で IPC をモックした状態で、タブやペインを開く・分割する・`Ctrl+Shift+W` で閉じる・新しいタブへ移す・ズームする・再読み込みで復元する、オーバービューやダイアログを開いて閉じる、といった操作を実際のキー入力で検証します。閉じたペインやタブのシェルがすべて破棄されていること（プロセスのリークが無いこと）も毎回確認します。`main` への push とプルリクエストでは、これらのテストが GitHub Actions でも動きます。
 
 ## 🚀 リリース手順
 
@@ -249,7 +249,7 @@ e2e テスト（`e2e/`）は開発サーバーを自動で起動し、ブラウ�
    cargo update -p elecxterm --manifest-path src-tauri/Cargo.toml
    ```
 2. **タグを付ける前に `npm run tauri build` を通します。** npm の `@tauri-apps/*` と Rust の Tauri クレートのメジャー・マイナーバージョンがずれていると、`tauri build`（とリリース CI）が失敗します。`cargo test` ではこの不一致を検出できません。
-3. `vX.Y.Z` タグを push すると、GitHub Actions がビルドしてリリースを作成します。
+3. `vX.Y.Z` タグを push すると、GitHub Actions がテストとバージョンの一致確認を行い、ビルドしてリリースを作成します。
 
 コミットメッセージは英語と日本語を ` / ` で併記します（例: `chore: bump version to 0.0.x / バージョンを 0.0.x に更新`）。
 

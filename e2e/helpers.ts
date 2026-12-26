@@ -12,7 +12,8 @@ type MockHooks = {
   /** PTY へ書き込まれた入力（win32-input-mode の列もそのまま） */
   inputs: { id: string; data: string }[];
   /** ウィンドウを閉じる・URL を開くといった、アプリの外への操作 */
-  appLog: { cmd: string; url?: string }[];
+  appLog: { cmd: string; url?: string; title?: string }[];
+  delays: { start: number; store: { key: string; ms: number } | null };
   raw: (id: string, text: string) => void;
   flow: (id: string) => { bytes: number; acked: number };
   emit: (event: string, payload?: unknown) => Promise<void>;
@@ -24,6 +25,7 @@ declare global {
     /** 開発ビルドで terminalRegistry が公開する（画面の文字の読み取り用） */
     __ELECXTERM_REGISTRY__: { getTerminalSnapshot: (paneId: string, maxLines: number) => string[];
       getTerminal: (paneId: string) => Terminal;
+      paneStateIds: () => string[];
     };
   }
 }

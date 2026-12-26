@@ -33,10 +33,8 @@ export interface KeyLike {
   getModifierState(key: string): boolean;
 }
 
-// dwControlKeyState のフラグ（wincon.h）
-const RIGHT_ALT = 0x01;
+// dwControlKeyState のフラグ（wincon.h）。右の Ctrl・Alt は、押されているだけでは左と見分けられない
 const LEFT_ALT = 0x02;
-const RIGHT_CTRL = 0x04;
 const LEFT_CTRL = 0x08;
 const SHIFT = 0x10;
 const NUM_LOCK = 0x20;
@@ -91,8 +89,8 @@ function unicodeOf(e: KeyLike): number {
 function controlKeyState(e: KeyLike): number {
   let state = 0;
   if (e.shiftKey) state |= SHIFT;
-  if (e.ctrlKey) state |= e.code === "ControlRight" ? RIGHT_CTRL : LEFT_CTRL;
-  if (e.altKey) state |= e.code === "AltRight" ? RIGHT_ALT : LEFT_ALT;
+  if (e.ctrlKey) state |= LEFT_CTRL;
+  if (e.altKey) state |= LEFT_ALT;
   if (e.getModifierState("CapsLock")) state |= CAPS_LOCK;
   if (e.getModifierState("NumLock")) state |= NUM_LOCK;
   if (e.getModifierState("ScrollLock")) state |= SCROLL_LOCK;
@@ -146,7 +144,7 @@ export class PressedKeys {
     return this.down.delete(e.code) ? sequence : "";
   }
 
-  /** 新しい PTY に替わったとき: 前の PTY で押していたキーは忘れる */
+  /** 新しい PTY に替わったとき、フォーカスを失ったとき（離したことが届かない）: 押していたキーは忘れる */
   clear() {
     this.down.clear();
   }

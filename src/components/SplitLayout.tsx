@@ -88,8 +88,10 @@ function SplitContainerInner({ node, activePane, path }: SplitContainerProps) {
 
       const container = containerRef.current;
       if (!container) return;
-      const rect = container.getBoundingClientRect();
-      const containerSize = isHorizontal ? rect.width : rect.height;
+      // 比率で分け合うのは、ハンドルの太さを除いた残り
+      const handles = [...container.children].filter((el) => el.getAttribute("role") === "separator");
+      const lengthOf = (el: Element) => el.getBoundingClientRect()[isHorizontal ? "width" : "height"];
+      const containerSize = handles.reduce((rest, el) => rest - lengthOf(el), lengthOf(container));
       if (containerSize <= 0) return;
 
       const startPos = isHorizontal ? e.clientX : e.clientY;
@@ -175,7 +177,7 @@ function SplitContainerInner({ node, activePane, path }: SplitContainerProps) {
               aria-label={isHorizontal ? "Resize panes horizontally" : "Resize panes vertically"}
               aria-valuenow={Math.round((ratios[index] ?? 0) * 100)}
               aria-valuemin={Math.round(MIN_RATIO * 100)}
-              aria-valuemax={100 - Math.round(MIN_RATIO * 100)}
+              aria-valuemax={Math.round(((ratios[index] ?? 0) + (ratios[index + 1] ?? 0) - MIN_RATIO) * 100)}
               title="Drag to resize · double-click to equalize"
               className={`group relative z-20 flex-shrink-0 touch-none outline-none ${
                 isHorizontal ? "w-1.5 cursor-col-resize" : "h-1.5 cursor-row-resize"

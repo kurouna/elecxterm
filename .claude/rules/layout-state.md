@@ -29,7 +29,7 @@ persisted here.
 
 Persistence goes to `elecxterm-settings.json` via the Tauri store plugin: 500 ms debounce, re-saved on a
 shell `cd`, flushed in `onCloseRequested` (which needs `core:window:allow-destroy`; `canCloseWindow` can veto it when
-commands are running). Never pass `undefined` to `store.set` — the IPC rejects it and the rest is lost. The saved pane
+commands are running). Saves run one after another, so a slow one cannot overwrite a newer one. Never pass `undefined` to `store.set` — the IPC rejects it and the rest is lost. The saved pane
 `cwd` is the live tracked cwd.
 
 `MAX_PANES` is a hard limit of **15 panes across all tabs** — it also keeps WebGL contexts under
@@ -45,4 +45,6 @@ plus the focused pane and MRU order, in a pub/sub store outside React. Consume i
 
 `SplitLayout.tsx` renders the tree recursively with drag/keyboard resize handles; `TabContent.tsx`
 renders only the active pane while the tab is zoomed. Pane actions and settings reach panes through the
-contexts in `components/PaneContext.tsx`, not as props threaded through the recursive layout.
+contexts in `components/PaneContext.tsx`, not as props threaded through the recursive layout. The actions
+object must keep its identity (App reads the latest handlers through a ref), or every focus change redraws
+all panes.

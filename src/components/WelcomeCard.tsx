@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Sparkles, X } from "lucide-react";
 import { KEYS } from "../keymap";
-import { CRT_EXIT, Kbd } from "./ui";
+import { CRT_EXIT, IconButton, Kbd } from "./ui";
 
 const STORAGE_KEY = "elecxterm-welcomed";
 
@@ -55,19 +55,14 @@ export function WelcomeCard({ ready, onShowShortcuts }: WelcomeCardProps) {
           style={{ "--crt-duration": "480ms" } as React.CSSProperties}
           role="dialog"
           aria-label="Welcome to elecxterm"
-          className="crt-on fixed bottom-10 right-5 z-[950] w-[340px] overflow-hidden rounded-xl border border-border-strong bg-bg-glass shadow-[var(--shadow-lg)] backdrop-blur-2xl"
+          className="crt-on fixed bottom-10 right-5 z-[950] w-[340px] overflow-hidden rounded-xl glass backdrop-blur-2xl"
         >
           <div className="flex items-center gap-2 px-4 pb-2 pt-3.5">
             <Sparkles size={15} className="text-accent" />
             <span className="text-[13.5px] font-semibold text-tx-primary">Welcome to elecxterm</span>
-            <button
-              type="button"
-              aria-label="Dismiss"
-              onClick={dismiss}
-              className="ml-auto rounded p-0.5 text-tx-muted hover:bg-tx-primary/[0.07] hover:text-tx-primary"
-            >
+            <IconButton size="sm" label="Dismiss" onClick={dismiss} className="ml-auto">
               <X size={14} />
-            </button>
+            </IconButton>
           </div>
           <ul className="space-y-2 px-4 pb-3">
             {TIPS.map((tip) => (

@@ -389,11 +389,7 @@ export function useLayout(options?: UseLayoutOptions) {
 
   const saveTimerRef = useRef<number | null>(null);
 
-  const saveNow = useCallback(async () => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
+  const writeSession = useCallback(async () => {
     try {
       const store = await load(STORE_PATH);
       const settings = settingsRef.current;
@@ -413,6 +409,17 @@ export function useLayout(options?: UseLayoutOptions) {
       console.error("Failed to save session:", e);
     }
   }, []);
+
+  /** 前の保存が終わってから書く。重なると、遅れていた古い値が新しい値を上書きする */
+  const lastSaveRef = useRef<Promise<void>>(Promise.resolve());
+  const saveNow = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    lastSaveRef.current = lastSaveRef.current.then(writeSession);
+    return lastSaveRef.current;
+  }, [writeSession]);
 
   const scheduleSave = useCallback(() => {
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);

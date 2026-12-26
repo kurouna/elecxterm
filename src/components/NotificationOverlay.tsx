@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
-import { useEffect } from "react";
-import { CRT_EXIT } from "./ui";
+import { useEffect, useState } from "react";
+import { CRT_EXIT, IconButton } from "./ui";
 
 export type ToastType = "info" | "success" | "warning" | "error";
 
@@ -49,45 +49,54 @@ export function NotificationOverlay({ toasts, onDismiss }: NotificationOverlayPr
 }
 
 function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number) => void }) {
+  // 読んでいる・押そうとしている間（ポインタが乗っている、フォーカスがある）は消さない
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const held = hovered || focused;
   useEffect(() => {
+    if (held) return;
     const timer = setTimeout(() => onDismiss(toast.id), toast.action ? ACTION_TOAST_MS : TOAST_MS);
     return () => clearTimeout(timer);
-  }, [toast.id, toast.action, onDismiss]);
+  }, [held, toast.id, toast.action, onDismiss]);
 
   return (
     <motion.div
       layout
-      // 出るときは CRT の電源オン、消えるときは横線に潰れる
+      // 出るときは CRT の電源オン、消えるときは横線に潰れる。電源オンは内側の要素に掛ける
+      // （layout の移動と同じ要素に掛けると、transform を取り合って飛ぶ）
       initial={false}
       exit={CRT_EXIT}
-      style={{ "--crt-duration": "420ms" } as React.CSSProperties}
-      className="crt-on pointer-events-auto flex min-w-[280px] max-w-[min(560px,90vw)] items-center gap-3 rounded-xl border border-border-strong bg-bg-glass px-4 py-2.5 shadow-[var(--shadow-lg)] backdrop-blur-2xl"
+      className="pointer-events-auto"
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
     >
-      {ICON[toast.type]}
-      <div className="min-w-0 flex-1">
-        <p className="text-[12.5px] text-tx-primary">{toast.message}</p>
-        {toast.detail && <p className="truncate font-mono text-[11px] text-tx-muted">{toast.detail}</p>}
-      </div>
-      {toast.action && (
-        <button
-          type="button"
-          onClick={() => {
-            toast.action?.run();
-            onDismiss(toast.id);
-          }}
-          className="shrink-0 rounded-md bg-accent-dim px-2 py-0.5 text-[12px] font-medium text-accent hover:bg-accent hover:text-accent-contrast"
-        >
-          {toast.action.label}
-        </button>
-      )}
-      <button
-        type="button"
-        aria-label="Dismiss"
-        onClick={() => onDismiss(toast.id)}
-        className="rounded p-0.5 text-tx-muted hover:bg-tx-primary/[0.07] hover:text-tx-primary"
+      <div
+        style={{ "--crt-duration": "420ms" } as React.CSSProperties}
+        className="crt-on flex min-w-[280px] max-w-[min(560px,90vw)] items-center gap-3 rounded-xl glass px-4 py-2.5 backdrop-blur-2xl"
       >
-        <X size={13} />
-      </button>
+        {ICON[toast.type]}
+        <div className="min-w-0 flex-1">
+          <p className="text-[12.5px] text-tx-primary">{toast.message}</p>
+          {toast.detail && <p className="truncate font-mono text-[11px] text-tx-muted">{toast.detail}</p>}
+        </div>
+        {toast.action && (
+          <button
+            type="button"
+            onClick={() => {
+              toast.action?.run();
+              onDismiss(toast.id);
+            }}
+            className="shrink-0 rounded-md bg-accent-dim px-2 py-0.5 text-[12px] font-medium text-accent hover:bg-accent hover:text-accent-contrast"
+          >
+            {toast.action.label}
+          </button>
+        )}
+        <IconButton size="sm" label="Dismiss" onClick={() => onDismiss(toast.id)}>
+          <X size={13} />
+        </IconButton>
+      </div>
     </motion.div>
   );
 }

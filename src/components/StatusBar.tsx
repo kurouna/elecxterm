@@ -56,7 +56,7 @@ export function StatusBar({
               className="group flex min-w-0 items-center gap-1.5 rounded px-1 font-mono text-[10.5px] text-tx-secondary hover:bg-tx-primary/[0.06]"
             >
               <span className="truncate">{shortenPath(cwd, homeDir)}</span>
-              <Copy size={10} className="shrink-0 opacity-0 group-hover:opacity-70" />
+              <Copy size={10} className="shrink-0 opacity-0 group-hover:opacity-70 group-focus-visible:opacity-70" />
             </button>
           )}
         </div>

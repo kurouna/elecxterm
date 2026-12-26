@@ -4,9 +4,9 @@ import { FolderOpen, Minus, Monitor, Moon, Plus, RotateCcw, Settings, Sun, X } f
 import { CursorStyle, DimLevel, PaneNode, Preferences, WindowMaterial } from "../types";
 import { usePaneState } from "../hooks/usePaneState";
 import { DEFAULT_SHELL, PWSH_SHELL } from "../shells";
-import { ResolvedTheme, schemePreview, TERMINAL_SCHEMES } from "../theme";
-import { Theme } from "../ThemeContext";
-import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, DEFAULT_PREFERENCES, FONT_SIZE_MAX, FONT_SIZE_MIN } from "../hooks/useLayout";
+import { schemePreview, TERMINAL_SCHEMES } from "../theme";
+import { Theme, useTheme } from "../ThemeContext";
+import { FONT_SIZE_MAX, FONT_SIZE_MIN } from "../hooks/useLayout";
 import { KEYS } from "../keymap";
 import { IconButton, Kbd, Overlay, PANEL_CLASS } from "./ui";
 
@@ -23,11 +23,12 @@ interface SettingsPanelProps {
   onPreferencesChange: (patch: Partial<Preferences>) => void;
   showPaneHeaders: boolean;
   onShowPaneHeadersChange: (show: boolean) => void;
+  /** フォント・配色・動作などを既定に戻す */
+  onReset: () => void;
   startDirectory: string;
   onStartDirectoryChange: (dir: string) => void;
   /** 「ここを使う」ボタンで現在のディレクトリを使うペイン */
   activePane?: PaneNode;
-  resolvedTheme: ResolvedTheme;
   /** Mica が使える環境（Windows 11）か */
   micaSupported: boolean;
 }
@@ -36,12 +37,16 @@ interface SettingsPanelProps {
 const FONT_FALLBACK = '"Noto Sans JP", "BIZ UDGothic", "Meiryo", "Yu Gothic", Consolas, monospace';
 const FONT_PRESETS = ["Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Fira Code", "Source Code Pro", "Consolas", "BIZ UDGothic", "MS Gothic"];
 
+/** 文字幅を測るためのキャンバス（1 つを使い回す） */
+let measureContext: CanvasRenderingContext2D | null = null;
+
 /**
  * ローカルにフォントがインストールされているかを、汎用フォントとの描画幅の差で判定する。
  * （document.fonts.check はローカルフォントの有無を正しく返さないため）
  */
 function isFontInstalled(name: string): boolean {
-  const ctx = document.createElement("canvas").getContext("2d");
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  const ctx = measureContext;
   if (!ctx) return true;
   const sample = "mmmmmmmmmmlli1O0WW@#";
   return ["monospace", "serif", "sans-serif"].some((generic) => {
@@ -91,12 +96,18 @@ function SettingsBody({
   onPreferencesChange,
   showPaneHeaders,
   onShowPaneHeadersChange,
+  onReset,
   startDirectory,
   onStartDirectoryChange,
   activePane,
-  resolvedTheme,
   micaSupported,
 }: SettingsPanelProps) {
+  // 見本の色は、適用済みのテーマから作られた配色を元にする（CSS 変数は切り替えの描画中はまだ古い）
+  const { resolvedTheme, terminalTheme } = useTheme();
+  const schemes = useMemo(
+    () => new Map(TERMINAL_SCHEMES.map(({ id }) => [id, schemePreview(id, resolvedTheme, terminalTheme)])),
+    [resolvedTheme, terminalTheme]
+  );
   const installed = useMemo(() => new Map(FONT_PRESETS.map((f) => [f, isFontInstalled(f)])), []);
   const [customFont, setCustomFont] = useState(fontFamily);
   const [dir, setDir] = useState(startDirectory);
@@ -110,8 +121,19 @@ function SettingsBody({
   const presetShell = defaultShell === DEFAULT_SHELL || defaultShell === PWSH_SHELL;
   const [customShell, setCustomShell] = useState(!presetShell);
   const [shellPath, setShellPath] = useState(presetShell ? "" : defaultShell);
+  // 設定が外から変わったとき（元に戻したときなど）は、欄をそれに合わせる
+  useEffect(() => {
+    setCustomShell(!presetShell);
+    if (!presetShell) setShellPath(defaultShell);
+  }, [defaultShell, presetShell]);
   const commitShell = () => {
     if (shellPath.trim()) onPreferencesChange({ defaultShell: shellPath.trim() });
+    // 空にして確定したら、今の設定の表示に戻す
+    else setShellPath(presetShell ? "" : defaultShell);
+  };
+  const commitFont = () => {
+    if (customFont.trim()) onFontFamilyChange(customFont);
+    else setCustomFont(fontFamily);
   };
 
   const current = primaryFont(fontFamily);
@@ -154,10 +176,11 @@ function SettingsBody({
         <Row label="Custom font-family" hint="Any CSS font-family list">
           <input
             value={customFont}
+            aria-label="Custom font-family"
             onChange={(e) => setCustomFont(e.target.value)}
-            onBlur={() => customFont.trim() && onFontFamilyChange(customFont)}
+            onBlur={commitFont}
             onKeyDown={(e) => {
-              if (!e.nativeEvent.isComposing && e.key === "Enter") onFontFamilyChange(customFont);
+              if (!e.nativeEvent.isComposing && e.key === "Enter") commitFont();
             }}
             spellCheck={false}
             className="h-8 w-full min-w-0 rounded-md border border-border-strong bg-bg-main px-2.5 font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
@@ -176,6 +199,7 @@ function SettingsBody({
         </Row>
         <Row label="Line height">
           <Segmented
+            label="Line height"
             value={String(preferences.lineHeight)}
             options={[
               { value: "1.15", label: "Compact" },
@@ -190,14 +214,14 @@ function SettingsBody({
           fontSize={fontSize}
           lineHeight={preferences.lineHeight}
           cursorStyle={preferences.cursorStyle}
-          scheme={schemePreview(preferences.colorScheme, resolvedTheme)}
+          scheme={schemes.get(preferences.colorScheme) ?? schemes.get("elecxterm")!}
         />
       </Section>
 
       <Section title="Terminal colors">
         <div className="grid grid-cols-3 gap-2">
           {TERMINAL_SCHEMES.map((scheme) => {
-            const preview = schemePreview(scheme.id, resolvedTheme);
+            const preview = schemes.get(scheme.id)!;
             const active = preferences.colorScheme === scheme.id;
             const adaptive = scheme.id === "elecxterm" || (scheme.dark && scheme.light);
             return (
@@ -243,6 +267,7 @@ function SettingsBody({
         </Row>
         <Row label="Scrollback" hint="Lines kept per pane. More lines use more memory.">
           <Segmented
+            label="Scrollback"
             value={String(preferences.scrollback)}
             options={[
               { value: "1000", label: "1,000" },
@@ -257,6 +282,7 @@ function SettingsBody({
       <Section title="Cursor">
         <Row label="Style">
           <Segmented<CursorStyle>
+            label="Cursor style"
             value={preferences.cursorStyle}
             options={[
               { value: "bar", label: "▏ Bar" },
@@ -277,6 +303,7 @@ function SettingsBody({
         </Row>
         <Row label="Dim inactive panes" hint="Makes the focused pane stand out">
           <Segmented<DimLevel>
+            label="Dim inactive panes"
             value={preferences.dimInactive}
             options={[
               { value: "off", label: "Off" },
@@ -288,30 +315,27 @@ function SettingsBody({
         </Row>
       </Section>
 
-      <Section title="Window">
-        <Row
-          label="Background material"
-          hint={micaSupported ? "Mica lets your wallpaper tint the title bar and gaps" : "Mica requires Windows 11"}
-        >
-          <Segmented<WindowMaterial>
-            value={micaSupported ? preferences.windowMaterial : "solid"}
-            options={
-              micaSupported
-                ? [
-                    { value: "solid", label: "Solid" },
-                    { value: "mica", label: "Mica" },
-                    { value: "tabbed", label: "Mica Alt" },
-                  ]
-                : [{ value: "solid", label: "Solid" }]
-            }
-            onChange={(windowMaterial) => onPreferencesChange({ windowMaterial })}
-          />
-        </Row>
-      </Section>
+      {micaSupported && (
+        <Section title="Window">
+          <Row label="Background material" hint="Mica lets your wallpaper tint the title bar and gaps">
+            <Segmented<WindowMaterial>
+              label="Background material"
+              value={preferences.windowMaterial}
+              options={[
+                { value: "solid", label: "Solid" },
+                { value: "mica", label: "Mica" },
+                { value: "tabbed", label: "Mica Alt" },
+              ]}
+              onChange={(windowMaterial) => onPreferencesChange({ windowMaterial })}
+            />
+          </Row>
+        </Section>
+      )}
 
       <Section title="Notifications">
         <Row label="Long-running commands" hint="Notify when a command finishes in a pane you are not looking at">
           <Segmented
+            label="Notify after"
             value={String(preferences.notifyAfterSeconds)}
             options={[
               { value: "0", label: "Off" },
@@ -328,6 +352,7 @@ function SettingsBody({
       <Section title="New tabs">
         <Row label="Default shell" hint="For new tabs. The split keys keep their own shells.">
           <Segmented
+            label="Default shell"
             value={customShell ? "custom" : defaultShell}
             options={[
               { value: DEFAULT_SHELL, label: "Command Prompt" },
@@ -337,6 +362,8 @@ function SettingsBody({
             onChange={(v) => {
               setCustomShell(v === "custom");
               if (v !== "custom") onPreferencesChange({ defaultShell: v });
+              // 前に入れたパスが残っていれば、見えているとおりに使う
+              else commitShell();
             }}
           />
         </Row>
@@ -360,6 +387,7 @@ function SettingsBody({
           <div className="flex w-full min-w-0 gap-1.5">
             <input
               value={dir}
+              aria-label="Start directory"
               placeholder="Home directory"
               onChange={(e) => setDir(e.target.value)}
               onBlur={() => commitDir(dir)}
@@ -391,11 +419,9 @@ function SettingsBody({
         <button
           type="button"
           onClick={() => {
-            onFontFamilyChange(DEFAULT_FONT_FAMILY);
-            onFontSizeChange(DEFAULT_FONT_SIZE);
-            onPreferencesChange(DEFAULT_PREFERENCES);
+            onReset();
             setCustomShell(false);
-            onShowPaneHeadersChange(true);
+            setShellPath("");
           }}
           className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] text-tx-muted hover:bg-tx-primary/[0.06] hover:text-tx-primary"
         >
@@ -428,22 +454,36 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
 }
 
 function Segmented<T extends string>({
+  label,
   value,
   options,
   onChange,
 }: {
+  label: string;
   value: T;
   options: { value: T; label: string }[];
   onChange: (value: T) => void;
 }) {
+  const selected = options.findIndex((opt) => opt.value === value);
+  // ラジオボタンと同じく、Tab で入れるのは選択中の 1 つだけで、矢印で選び直す
+  const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const delta = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!delta) return;
+    e.preventDefault();
+    const next = (index + delta + options.length) % options.length;
+    onChange(options[next].value);
+    (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+  };
   return (
-    <div role="radiogroup" className="inline-flex rounded-lg border border-border-strong bg-bg-main p-0.5">
-      {options.map((opt) => (
+    <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg border border-border-strong bg-bg-main p-0.5">
+      {options.map((opt, index) => (
         <button
           key={opt.value}
           type="button"
           role="radio"
           aria-checked={value === opt.value}
+          tabIndex={index === Math.max(selected, 0) ? 0 : -1}
+          onKeyDown={(e) => onKeyDown(e, index)}
           onClick={() => onChange(opt.value)}
           className={`rounded-md px-3 py-1 text-[12px] transition-colors ${
             value === opt.value ? "bg-accent text-accent-contrast shadow-sm" : "text-tx-secondary hover:text-tx-primary"

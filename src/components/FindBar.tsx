@@ -2,20 +2,24 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowDown, ArrowUp, CaseSensitive, Regex, WholeWord, X } from "lucide-react";
 import type { ISearchOptions } from "@xterm/addon-search";
+import type { ITheme } from "@xterm/xterm";
 import { TerminalEntry } from "../services/terminalRegistry";
+import { isDarkColor } from "../theme";
 import { CRT_EXIT, IconButton } from "./ui";
 
 interface FindBarProps {
   entry: TerminalEntry;
+  /** 端末の配色。ハイライトの色は、UI ではなく端末の背景に合わせる */
+  theme: ITheme;
   /** ダイアログなどが上に開いている間は true */
   suspended: boolean;
   onClose: () => void;
 }
 
 /** 検索ハイライトの色（SearchAddon は #RRGGBB 形式のみ受け付ける） */
-function decorations(): ISearchOptions["decorations"] {
+function decorations(theme: ITheme): ISearchOptions["decorations"] {
   const css = getComputedStyle(document.documentElement);
-  const dark = document.documentElement.getAttribute("data-theme") !== "light";
+  const dark = isDarkColor(theme.background);
   const accent = css.getPropertyValue("--accent").trim() || "#8b9cff";
   return {
     matchBackground: dark ? "#3a3f63" : "#dfe6ff",
@@ -26,7 +30,7 @@ function decorations(): ISearchOptions["decorations"] {
 }
 
 /** ペイン内検索バー（VS Code / Windows Terminal と同じ操作感） */
-export function FindBar({ entry, suspended, onClose }: FindBarProps) {
+export function FindBar({ entry, theme, suspended, onClose }: FindBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
@@ -59,7 +63,7 @@ export function FindBar({ entry, suspended, onClose }: FindBarProps) {
         setResult(null);
         return;
       }
-      const opts: ISearchOptions = { caseSensitive, regex, wholeWord, incremental, decorations: decorations() };
+      const opts: ISearchOptions = { caseSensitive, regex, wholeWord, incremental, decorations: decorations(theme) };
       try {
         if (direction === "next") entry.searchAddon.findNext(query, opts);
         else entry.searchAddon.findPrevious(query, opts);
@@ -67,13 +71,15 @@ export function FindBar({ entry, suspended, onClose }: FindBarProps) {
         // 入力途中の不正な正規表現は無視する
       }
     },
-    [entry, query, caseSensitive, regex, wholeWord]
+    [entry, theme, query, caseSensitive, regex, wholeWord]
   );
 
-  // 入力・オプション変更のたびにインクリメンタル検索
+  // 入力・オプション・配色の変更のたびにインクリメンタル検索。
+  // アドオンは検索語が同じだとハイライトも件数も付け直さないので、先に消しておく
   useEffect(() => {
+    entry.searchAddon.clearDecorations();
     find("next", true);
-  }, [find]);
+  }, [entry, find]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing) return;
@@ -103,7 +109,7 @@ export function FindBar({ entry, suspended, onClose }: FindBarProps) {
       initial={false}
       exit={CRT_EXIT}
       style={{ "--crt-duration": "300ms" } as React.CSSProperties}
-      className="crt-on absolute right-3 top-2 z-30 flex items-center gap-1 rounded-lg border border-border-strong bg-bg-glass p-1 shadow-[var(--shadow-lg)] backdrop-blur-xl"
+      className="crt-on absolute right-3 top-2 z-30 flex items-center gap-1 rounded-lg glass p-1 backdrop-blur-xl"
       onPointerDown={(e) => e.stopPropagation()}
       // ボタンを押してもフォーカスは入力欄に残す
       onMouseDown={(e) => {

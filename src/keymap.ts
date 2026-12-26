@@ -32,6 +32,7 @@ export const KEYS = {
   fontUp: "Ctrl+Shift+^",
   fontDown: "Ctrl+Shift+-",
   fontReset: "Ctrl+0",
+  fontResetAlt: "Ctrl+Shift+¥",
   copy: "Ctrl+Shift+C",
   paste: "Ctrl+V",
 } as const;
@@ -83,7 +84,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { label: "Paste", keys: [KEYS.paste, "Ctrl+Shift+V", "Right click"] },
       { label: "Open link", keys: ["Ctrl+Click"] },
       { label: "Font size + / −", keys: [KEYS.fontUp, KEYS.fontDown] },
-      { label: "Reset font size", keys: [KEYS.fontReset] },
+      { label: "Reset font size", keys: [KEYS.fontReset, KEYS.fontResetAlt] },
       { label: "Restart exited shell", keys: ["Enter"] },
     ],
   },

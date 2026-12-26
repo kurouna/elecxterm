@@ -152,8 +152,14 @@ test.describe("panes", () => {
     await expect(visiblePanes(page)).toHaveCount(2);
     const [, right] = await paneIds(page);
     await expectFocusedPane(page, right);
-    const firstBox = (await page.locator(`[data-pane-id="${first}"]`).boundingBox())!;
-    const rightBox = (await page.locator(`[data-pane-id="${right}"]`).boundingBox())!;
+    // 電源オンの演出が終わってから、置かれた場所を測る
+    const boxOf = async (id: string) => {
+      const target = page.locator(`[data-pane-id="${id}"]`);
+      await expect(target).not.toHaveClass(/crt-on/);
+      return (await target.boundingBox())!;
+    };
+    const firstBox = await boxOf(first);
+    const rightBox = await boxOf(right);
     expect(rightBox.x).toBeGreaterThan(firstBox.x + firstBox.width / 2);
     expect(Math.abs(rightBox.y - firstBox.y)).toBeLessThan(2);
 
@@ -162,7 +168,7 @@ test.describe("panes", () => {
     const ids = await paneIds(page);
     const below = ids.find((id) => id !== first && id !== right)!;
     await expectFocusedPane(page, below);
-    const belowBox = (await page.locator(`[data-pane-id="${below}"]`).boundingBox())!;
+    const belowBox = await boxOf(below);
     expect(belowBox.y).toBeGreaterThan(rightBox.y + 20);
     expect(Math.abs(belowBox.x - rightBox.x)).toBeLessThan(2);
 

@@ -1,6 +1,6 @@
-import { Keyboard } from "lucide-react";
+import { Keyboard, X } from "lucide-react";
 import { SHORTCUT_GROUPS } from "../keymap";
-import { Kbd, Overlay, PANEL_CLASS } from "./ui";
+import { IconButton, Kbd, Overlay, PANEL_CLASS } from "./ui";
 
 interface ShortcutHelpProps {
   open: boolean;
@@ -18,6 +18,9 @@ export function ShortcutHelp({ open, onClose }: ShortcutHelpProps) {
           <span className="ml-auto text-[11px] text-tx-muted">
             Everything is also searchable in the command palette
           </span>
+          <IconButton label="Close" shortcut="Esc" onClick={onClose}>
+            <X size={14} />
+          </IconButton>
         </div>
         <div tabIndex={0} className="grid max-h-[70vh] grid-cols-1 gap-x-8 gap-y-5 overflow-y-auto px-5 py-4 md:grid-cols-2">
           {SHORTCUT_GROUPS.map((group) => (

@@ -5,6 +5,13 @@ mod pty_manager;
 use pty_manager::{create_shared_pty_manager, SharedPtyManager};
 use tauri::webview::PageLoadEvent;
 use tauri::Manager;
+use tauri_plugin_window_state::StateFlags;
+
+/// 保存・復元するウィンドウの状態。表示の有無は含めない: 含めると、画面の準備ができる前に
+/// プラグインがウィンドウを見せてしまう（見せるのはフロントの revealWindow.ts）
+fn window_state_flags() -> StateFlags {
+    StateFlags::all() - StateFlags::VISIBLE
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -25,7 +32,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::default().build())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(window_state_flags()).build())
         .plugin(tauri_plugin_notification::init())
         .manage(pty_manager)
         .on_page_load(|webview, payload| {
@@ -49,6 +56,15 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// 準備ができる前のウィンドウを出さない。見せるのはフロント（revealWindow.ts）の役目
+    #[test]
+    fn restoring_the_window_state_does_not_show_the_window() {
+        assert!(!window_state_flags().contains(StateFlags::VISIBLE));
+        assert!(window_state_flags().contains(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED));
+    }
+
     /// フロントが呼ぶウィンドウ操作は、許可が無いと黙って失敗する
     #[test]
     fn the_window_may_be_shown() {

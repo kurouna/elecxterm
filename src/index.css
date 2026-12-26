@@ -29,14 +29,23 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-danger: var(--danger);
+  --color-danger-contrast: var(--danger-contrast);
   --color-info: var(--info);
 
   --color-tx-primary: var(--tx-primary);
   --color-tx-secondary: var(--tx-secondary);
   --color-tx-muted: var(--tx-muted);
 
+  /* 浮かせたパネルの影（shadow-panel） */
+  --shadow-panel: var(--panel-shadow);
+
   --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   --font-sans: "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Meiryo UI", system-ui, sans-serif;
+}
+
+/* 浮かせたパネル（ダイアログ・メニュー・トーストなど）の枠・背景・影 */
+@utility glass {
+  @apply border border-border-strong bg-bg-glass shadow-panel;
 }
 
 /* Midnight (Dark) — 既定 */
@@ -62,11 +71,15 @@ html[data-theme="dark"] {
   --success: #4ade80;
   --warning: #fbbf24;
   --danger: #f87171;
+  --danger-contrast: #0b0e14;
   --info: #60a5fa;
 
   --tx-primary: #e8ebf2;
   --tx-secondary: #b6bfce;
   --tx-muted: #7c869a;
+
+  /* タブ識別色で書く文字の明度（tabColors.ts） */
+  --tab-text-lightness: 70%;
 
   --term-fg: #dfe4ee;
   --term-selection: rgba(139, 156, 255, 0.32);
@@ -75,7 +88,7 @@ html[data-theme="dark"] {
   --term-scrollbar-hover: rgba(139, 156, 255, 0.55);
   --term-scrollbar-active: rgba(139, 156, 255, 0.8);
 
-  --shadow-lg: 0 24px 64px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.02);
+  --panel-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.02);
 }
 
 /* Daylight (Light) */
@@ -97,14 +110,17 @@ html[data-theme="light"] {
   --accent-dim: rgba(59, 91, 219, 0.12);
   --accent-contrast: #ffffff;
 
-  --success: #16a34a;
-  --warning: #b45309;
-  --danger: #dc2626;
+  --success: #137636;
+  --warning: #a84c08;
+  --danger: #cc2222;
+  --danger-contrast: #ffffff;
   --info: #2563eb;
 
   --tx-primary: #111827;
   --tx-secondary: #374151;
-  --tx-muted: #6b7280;
+  --tx-muted: #646b79;
+
+  --tab-text-lightness: 28%;
 
   --term-fg: #1f2937;
   --term-selection: rgba(59, 91, 219, 0.2);
@@ -113,7 +129,7 @@ html[data-theme="light"] {
   --term-scrollbar-hover: rgba(59, 91, 219, 0.5);
   --term-scrollbar-active: rgba(59, 91, 219, 0.75);
 
-  --shadow-lg: 0 24px 64px -16px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.04);
+  --panel-shadow: 0 24px 64px -16px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.04);
 }
 
 /* Windows 11 の Mica / Mica Alt（useWindowMaterial.ts）。

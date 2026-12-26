@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useIsPresent } from "framer-motion";
+import type { ITheme } from "@xterm/xterm";
 import { Bell, LayoutGrid, Maximize2, Plus, Search, X } from "lucide-react";
 import { PaneNode, Tab } from "../types";
 import { useAllPaneStates, usePaneMru } from "../hooks/usePaneState";
@@ -16,9 +17,9 @@ import {
   tabTitle,
 } from "../services/paneInfo";
 import { KEYS } from "../keymap";
-import { tabAccent } from "../tabColors";
+import { tabAccent, tabTextColor } from "../tabColors";
 import { formatDuration } from "../services/notifications";
-import { CRT_EXIT, Kbd, ShellBadge, StatusDot } from "./ui";
+import { CRT_EXIT, IconButton, Kbd, ShellBadge, StatusDot } from "./ui";
 import { prefersReducedMotion } from "../services/crt";
 
 export type OverviewMode = "browse" | "switch";
@@ -32,6 +33,8 @@ interface PaneOverviewProps {
   tabs: Tab[];
   activeTabId: string;
   homeDir?: string;
+  /** プレビューの色（端末の配色） */
+  terminalTheme: ITheme;
   onSelect: (paneId: string) => void;
   onClosePane: (paneId: string) => void;
   onNewTab: () => void;
@@ -58,7 +61,6 @@ const SELECT_FLARE_MS = 190;
 const CARD_STAGGER_MS = 35;
 /** Ctrl+Tab を一瞬だけ押した場合は一覧を出さずに直前のペインへ切り替える */
 const SWITCH_REVEAL_DELAY_MS = 140;
-
 
 function buildItems(tabs: Tab[]): Item[] {
   return tabs.flatMap((tab, tabIndex) => {
@@ -100,6 +102,7 @@ function OverviewSurface({
   tabs,
   activeTabId,
   homeDir,
+  terminalTheme,
   onSelect,
   onClosePane,
   onNewTab,
@@ -151,9 +154,16 @@ function OverviewSurface({
   // ライブプレビュー（Mission Control と同じく、開いている間も更新し続ける）
   useEffect(() => {
     const refresh = () => {
-      const next: Record<string, string[]> = {};
-      for (const item of allItems) next[item.pane.id] = getTerminalSnapshot(item.pane.id, PREVIEW_LINES);
-      setPreviews(next);
+      setPreviews((prev) => {
+        const next: Record<string, string[]> = {};
+        for (const { pane } of allItems) {
+          const lines = getTerminalSnapshot(pane.id, PREVIEW_LINES);
+          const before = prev[pane.id];
+          // 変わっていないカードを描き直さないよう、同じ内容なら同じ参照を保つ
+          next[pane.id] = before?.join("\n") === lines.join("\n") ? before : lines;
+        }
+        return next;
+      });
       setNow(Date.now());
     };
     refresh();
@@ -175,7 +185,7 @@ function OverviewSurface({
   // 選択中のカードを見える位置へ
   useEffect(() => {
     gridRef.current
-      ?.querySelector<HTMLElement>(`[data-overview-pane="${selectedId}"]`)
+      ?.querySelector<HTMLElement>(`[data-overview-pane="${CSS.escape(selectedId)}"]`)
       ?.scrollIntoView({ block: "nearest" });
   }, [selectedId, revealed]);
 
@@ -211,10 +221,25 @@ function OverviewSurface({
       }
       setSelectedId(id);
       setCommitting(id);
-      window.setTimeout(() => onSelect(id), SELECT_FLARE_MS);
     },
     [committing, items, selectedIndex, mode, onSelect, onDismiss]
   );
+
+  // 閉じるアニメーション中はキー操作を受け付けない（確定の二重実行を防ぐ）
+  const isPresent = useIsPresent();
+
+  // カードから呼ぶ操作は参照を変えない（選択を動かすたびに全カードを描き直さないため）
+  const handlersRef = useRef({ commit, onSelect, onClosePane });
+  handlersRef.current = { commit, onSelect, onClosePane };
+  const openCard = useCallback((paneId: string) => handlersRef.current.commit(paneId), []);
+  const closeCard = useCallback((paneId: string) => handlersRef.current.onClosePane(paneId), []);
+
+  // 光り終えたら切り替える。その間に別の画面が開いてここが閉じたら、切り替えない
+  useEffect(() => {
+    if (!committing || !isPresent) return;
+    const timer = window.setTimeout(() => handlersRef.current.onSelect(committing), SELECT_FLARE_MS);
+    return () => window.clearTimeout(timer);
+  }, [committing, isPresent]);
 
   const closeSelected = useCallback(() => {
     const item = items[selectedIndex];
@@ -224,9 +249,6 @@ function OverviewSurface({
     if (neighbour) setSelectedId(neighbour.pane.id);
     onClosePane(item.pane.id);
   }, [items, selectedIndex, onClosePane]);
-
-  // 閉じるアニメーション中はキー操作を受け付けない（確定の二重実行を防ぐ）
-  const isPresent = useIsPresent();
 
   // キー操作。検索欄にフォーカスがあっても効くよう window の capture で拾う
   useLayoutEffect(() => {
@@ -362,9 +384,9 @@ function OverviewSurface({
                   className="min-w-0 flex-1 bg-transparent text-[12.5px] text-tx-primary outline-none placeholder:text-tx-muted"
                 />
                 {query && (
-                  <button type="button" aria-label="Clear filter" onMouseDown={(e) => e.preventDefault()} onClick={() => setQuery("")} className="text-tx-muted hover:text-tx-primary">
+                  <IconButton size="sm" label="Clear filter" onMouseDown={(e) => e.preventDefault()} onClick={() => setQuery("")}>
                     <X size={13} />
-                  </button>
+                  </IconButton>
                 )}
               </label>
               <button
@@ -404,12 +426,12 @@ function OverviewSurface({
                     current={item.pane.id === currentPaneId}
                     compact={compact}
                     homeDir={homeDir}
-                    lastOutputAt={paneStateStore.getLastOutputAt(item.pane.id)}
-                    now={now}
+                    when={whenLabel(item.pane.id, states[item.pane.id], now)}
+                    terminalTheme={terminalTheme}
                     committing={committing}
                     onHover={setSelectedId}
-                    onOpen={commit}
-                    onClose={onClosePane}
+                    onOpen={openCard}
+                    onClose={closeCard}
                   />
                 ))}
               </AnimatePresence>
@@ -450,6 +472,12 @@ function Hint({ keys, label }: { keys: string; label: string }) {
   );
 }
 
+/** カードの下端に出す時間（実行中のコマンドの経過、または最後の出来事からの時間） */
+function whenLabel(paneId: string, state: PaneVolatileState | undefined, now: number): string {
+  if (state?.runningCommand) return formatDuration(now - state.runningCommand.startedAt);
+  return relativeTime(state?.lastCommand?.finishedAt ?? paneStateStore.getLastOutputAt(paneId), now);
+}
+
 interface PaneCardProps {
   item: Item;
   tabLabel: string;
@@ -460,8 +488,9 @@ interface PaneCardProps {
   current: boolean;
   compact: boolean;
   homeDir?: string;
-  lastOutputAt?: number;
-  now: number;
+  /** whenLabel。時刻そのものを渡すと、表示が同じでも毎回描き直してしまう */
+  when: string;
+  terminalTheme: ITheme;
   /** 切り替えを確定したカード（演出中） */
   committing: string | null;
   onHover: (paneId: string) => void;
@@ -479,8 +508,8 @@ const PaneCard = memo(function PaneCard({
   current,
   compact,
   homeDir,
-  lastOutputAt,
-  now,
+  when,
+  terminalTheme,
   committing,
   onHover,
   onOpen,
@@ -498,12 +527,12 @@ const PaneCard = memo(function PaneCard({
     <motion.div
       layout
       data-overview-pane={pane.id}
-      // 出現は CSS の電源オン（順番に点灯）、選択の拡大と並び替えは framer、消えるときは横線に潰れる
+      // 出現は CSS の電源オン（順番に点灯）、選択の拡大と並び替えは framer、消えるときは横線に潰れる。
+      // CSS の演出は内側の要素に掛ける（同じ要素に掛けると transform を取り合って飛ぶ）
       initial={false}
       animate={{ scale: selected ? 1.015 : 1 }}
       exit={CRT_EXIT}
       transition={{ type: "spring", damping: 28, stiffness: 360 }}
-      style={{ "--crt-delay": `${Math.min(index, 14) * CARD_STAGGER_MS}ms`, "--crt-duration": "460ms" } as React.CSSProperties}
       onMouseEnter={() => onHover(pane.id)}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={() => onOpen(pane.id)}
@@ -516,97 +545,105 @@ const PaneCard = memo(function PaneCard({
       role="button"
       aria-label={`${title} in ${tabLabel}`}
       aria-pressed={selected}
-      className={`group crt-on relative flex flex-col overflow-hidden rounded-xl border bg-bg-main text-left shadow-[var(--shadow-lg)] transition-[border-color,box-shadow,opacity] duration-150 ${
-        committing ? `pointer-events-none ${committing === pane.id ? "crt-select" : "opacity-30"}` : ""
-      } ${
-        selected
-          ? "border-accent shadow-[0_0_0_3px_var(--accent-dim),var(--shadow-lg)]"
-          : "border-border-strong hover:border-tx-muted/50"
-      }`}
+      className={`group rounded-xl outline-none ${committing ? "pointer-events-none" : ""}`}
     >
-      {/* タブ識別色の帯 */}
-      <span className="absolute inset-x-0 top-0 h-[3px]" style={{ background: accent }} />
-
-      <div className="flex items-center gap-2 px-3 pb-1.5 pt-2.5">
-        {index < 9 && !compact && (
-          <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded bg-tx-primary/[0.07] font-mono text-[10px] text-tx-secondary">
-            {index + 1}
-          </span>
-        )}
-        <MiniLayout rects={rects} paneId={pane.id} color={accent} />
-        <span className="min-w-0 truncate text-[11px] font-medium" style={{ color: accent }}>
-          {tabLabel}
-        </span>
-        {paneCount > 1 && (
-          <span className="shrink-0 text-[10.5px] text-tx-muted">
-            {paneIndex + 1}/{paneCount}
-          </span>
-        )}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          {zoomed && <Maximize2 size={11} className="text-accent" aria-label="Zoomed" />}
-          {state?.bell && <Bell size={12} className="text-warning" aria-label="Bell" />}
-          {current && (
-            <span className="rounded bg-accent-dim px-1.5 py-px text-[9.5px] font-semibold uppercase tracking-wide text-accent">
-              Current
-            </span>
-          )}
-          <ShellBadge shell={state?.shell ?? pane.shell} />
-          <StatusDot status={status} activity={state?.activity} />
-        </span>
-      </div>
-
-      <div className="px-3">
-        <div className="truncate text-[13px] font-semibold text-tx-primary">{title}</div>
-        <div className="truncate font-mono text-[10.5px] text-tx-muted" title={state?.cwd ?? pane.cwd}>
-          {cwd || " "}
-        </div>
-      </div>
-
-      <pre
-        className={`preview-fade mx-3 mb-2 mt-2 overflow-hidden whitespace-pre font-mono text-[9.5px] leading-[1.35] text-tx-secondary ${
-          compact ? "h-[86px]" : "h-[132px]"
+      <div
+        style={{ "--crt-delay": `${Math.min(index, 14) * CARD_STAGGER_MS}ms`, "--crt-duration": "460ms" } as React.CSSProperties}
+        className={`crt-on relative flex h-full flex-col overflow-hidden rounded-xl border bg-bg-main text-left transition-[border-color,box-shadow,opacity] duration-150 ${
+          committing ? (committing === pane.id ? "crt-select" : "opacity-30") : ""
+        } ${
+          selected
+            ? "border-accent shadow-[0_0_0_3px_var(--accent-dim),var(--panel-shadow)]"
+            : "border-border-strong shadow-panel group-hover:border-tx-muted/50"
         }`}
       >
-        {(preview ?? []).join("\n") || " "}
-      </pre>
+        {/* タブ識別色の帯 */}
+        <span className="absolute inset-x-0 top-0 h-[3px]" style={{ background: accent }} />
 
-      <div className="flex items-center gap-2 border-t border-border-dim bg-bg-surface/60 px-3 py-1.5 text-[10.5px] text-tx-muted">
-        {status === "exited" || status === "error" ? (
-          <span className={status === "error" ? "text-danger" : ""}>
-            {status === "error" ? "Failed to start" : `Exited${state?.exitCode != null ? ` (${state.exitCode})` : ""}`}
+        <div className="flex items-center gap-2 px-3 pb-1.5 pt-2.5">
+          {index < 9 && !compact && (
+            <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded bg-tx-primary/[0.07] font-mono text-[10px] text-tx-secondary">
+              {index + 1}
+            </span>
+          )}
+          <MiniLayout rects={rects} paneId={pane.id} color={accent} />
+          <span className="min-w-0 truncate text-[11px] font-medium" style={{ color: tabTextColor(tab, tabIndex) }}>
+            {tabLabel}
           </span>
-        ) : state?.runningCommand ? (
-          // シェル統合で分かる「今実行中のコマンド」と経過時間
-          <span className="min-w-0 truncate text-warning">
-            ▶ <span className="font-mono">{state.runningCommand.command}</span> · {formatDuration(now - state.runningCommand.startedAt)}
+          {paneCount > 1 && (
+            <span className="shrink-0 text-[10.5px] text-tx-muted">
+              {paneIndex + 1}/{paneCount}
+            </span>
+          )}
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            {zoomed && <Maximize2 size={11} className="text-accent" aria-label="Zoomed" />}
+            {state?.bell && <Bell size={12} className="text-warning" aria-label="Bell" />}
+            {current && (
+              <span className="rounded bg-accent-dim px-1.5 py-px text-[9.5px] font-semibold uppercase tracking-wide text-accent">
+                Current
+              </span>
+            )}
+            <ShellBadge shell={state?.shell ?? pane.shell} />
+            <StatusDot status={status} activity={state?.activity} />
           </span>
-        ) : state?.activity ? (
-          <span className="text-accent">New output</span>
-        ) : state?.lastCommand ? (
-          <span className="min-w-0 truncate">
-            {state.lastCommand.exitCode ? (
-              <span className="text-danger">✗ exit {state.lastCommand.exitCode}</span>
-            ) : (
-              <span className="text-success">✓</span>
-            )}{" "}
-            <span className="font-mono">{state.lastCommand.command}</span> · {formatDuration(state.lastCommand.durationMs)} ·{" "}
-            {relativeTime(state.lastCommand.finishedAt, now)}
-          </span>
-        ) : (
-          <span>{lastOutputAt ? `Output ${relativeTime(lastOutputAt, now)}` : "Idle"}</span>
-        )}
-        <button
-          type="button"
-          aria-label="Close pane"
-          title={`Close pane (${KEYS.closePane})`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onClose(pane.id);
-          }}
-          className="ml-auto flex h-5 w-5 items-center justify-center rounded opacity-0 transition-opacity hover:bg-danger/15 hover:text-danger group-hover:opacity-100"
-        >
-          <X size={12} />
-        </button>
+        </div>
+
+        <div className="px-3">
+          <div className="truncate text-[13px] font-semibold text-tx-primary">{title}</div>
+          <div className="truncate font-mono text-[10.5px] text-tx-muted" title={state?.cwd ?? pane.cwd}>
+            {cwd || " "}
+          </div>
+        </div>
+
+        <div className="mt-2 px-3 pb-2" style={{ background: terminalTheme.background }}>
+          <pre
+            style={{ color: terminalTheme.foreground }}
+            className={`preview-fade overflow-hidden whitespace-pre font-mono text-[9.5px] leading-[1.35] ${
+              compact ? "h-[86px]" : "h-[132px]"
+            }`}
+          >
+            {(preview ?? []).join("\n") || " "}
+          </pre>
+        </div>
+
+        <div className="flex items-center gap-2 border-t border-border-dim bg-bg-surface/60 px-3 py-1.5 text-[10.5px] text-tx-muted">
+          {status === "exited" || status === "error" ? (
+            <span className={status === "error" ? "text-danger" : ""}>
+              {status === "error" ? "Failed to start" : `Exited${state?.exitCode != null ? ` (${state.exitCode})` : ""}`}
+            </span>
+          ) : state?.runningCommand ? (
+            // シェル統合で分かる「今実行中のコマンド」と経過時間
+            <span className="min-w-0 truncate text-warning">
+              ▶ <span className="font-mono">{state.runningCommand.command}</span> · {when}
+            </span>
+          ) : state?.activity ? (
+            <span className="text-accent">New output</span>
+          ) : state?.lastCommand ? (
+            <span className="min-w-0 truncate">
+              {state.lastCommand.exitCode ? (
+                <span className="text-danger">✗ exit {state.lastCommand.exitCode}</span>
+              ) : (
+                <span className="text-success">✓</span>
+              )}{" "}
+              <span className="font-mono">{state.lastCommand.command}</span> · {formatDuration(state.lastCommand.durationMs)} ·{" "}
+              {when}
+            </span>
+          ) : (
+            <span>{when ? `Output ${when}` : "Idle"}</span>
+          )}
+          <button
+            type="button"
+            aria-label="Close pane"
+            title={`Close pane (${KEYS.closePane})`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose(pane.id);
+            }}
+            className="ml-auto flex h-5 w-5 items-center justify-center rounded opacity-0 transition-opacity hover:bg-danger/15 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+          >
+            <X size={12} />
+          </button>
+        </div>
       </div>
     </motion.div>
   );

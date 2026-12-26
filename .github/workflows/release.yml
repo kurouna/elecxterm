@@ -6,7 +6,11 @@ on:
       - 'v*.*.*'
 
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build-windows:
+    needs: test
     runs-on: windows-latest
     permissions:
       contents: write
@@ -23,6 +27,10 @@ jobs:
           node-version: 'lts/*'
           cache: 'npm'
 
+      - name: Check that the tag and all versions match
+        shell: bash
+        run: node scripts/check-version.mjs "$GITHUB_REF_NAME"
+
       - name: Setup Rust (stable)
         uses: dtolnay/rust-toolchain@stable
 
@@ -35,7 +43,7 @@ jobs:
         run: npm ci
 
       - name: Generate app icons
-        run: npx tauri icon ./app-icon.svg
+        run: npx tauri icon ./public/app-icon.svg
 
       - name: Build Tauri app
         run: npm run tauri build

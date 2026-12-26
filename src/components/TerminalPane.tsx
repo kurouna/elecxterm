@@ -17,6 +17,7 @@ import {
 import { paneTitle, shortenPath } from "../services/paneInfo";
 import { powerOn } from "../services/crt";
 import { KEYS } from "../keymap";
+import { splitShortcuts } from "../shells";
 import { FindBar } from "./FindBar";
 import { IconButton, ShellBadge, StatusDot } from "./ui";
 import "@xterm/xterm/css/xterm.css";
@@ -174,6 +175,8 @@ function TerminalPaneComponent({ pane, isActive }: TerminalPaneProps) {
   const title = paneTitle(pane, state);
   const cwd = shortenPath(state.cwd ?? pane.cwd, ui.homeDir);
   const shell = state.shell ?? pane.shell;
+  // 分割は、このペインと同じシェルで開く
+  const splitKeys = splitShortcuts(pane.shell);
   const ended = state.status === "exited" || state.status === "error";
   const dim = multiPane && !zoomed && !isActive && ui.preferences.dimInactive !== "off";
 
@@ -217,17 +220,19 @@ function TerminalPaneComponent({ pane, isActive }: TerminalPaneProps) {
           )}
           <div
             className={`ml-auto flex shrink-0 items-center gap-0.5 transition-opacity ${
-              isActive ? "opacity-100" : "opacity-0 group-hover/pane:opacity-100"
+              isActive ? "opacity-100" : "opacity-0 focus-within:opacity-100 group-hover/pane:opacity-100"
             }`}
             onPointerDown={(e) => e.stopPropagation()}
+            // ボタンの連打を、見出しのダブルクリック（ズーム）にしない
+            onDoubleClick={(e) => e.stopPropagation()}
           >
             <IconButton size="sm" label="Find" shortcut={KEYS.find} onClick={() => actions.openFind(pane.id)}>
               <Search size={12} />
             </IconButton>
-            <IconButton size="sm" label="Split right" shortcut={KEYS.splitRightCmd} onClick={() => actions.splitPane(pane.id, "horizontal")}>
+            <IconButton size="sm" label="Split right" shortcut={splitKeys.right} onClick={() => actions.splitPane(pane.id, "horizontal")}>
               <Columns2 size={12} />
             </IconButton>
-            <IconButton size="sm" label="Split down" shortcut={KEYS.splitDownCmd} onClick={() => actions.splitPane(pane.id, "vertical")}>
+            <IconButton size="sm" label="Split down" shortcut={splitKeys.down} onClick={() => actions.splitPane(pane.id, "vertical")}>
               <Rows2 size={12} />
             </IconButton>
             {multiPane && (
@@ -284,7 +289,10 @@ function TerminalPaneComponent({ pane, isActive }: TerminalPaneProps) {
                 entry?.terminal.scrollToBottom();
                 focusTerminal(pane.id);
               }}
-              className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border-strong bg-bg-glass px-3 py-1 text-[11.5px] text-tx-secondary shadow-[var(--shadow-lg)] backdrop-blur-xl hover:border-accent hover:text-tx-primary"
+              className={`absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full glass px-3 py-1 text-[11.5px] text-tx-secondary backdrop-blur-xl hover:border-accent hover:text-tx-primary ${
+                // 終了の表示と重ならないように
+                ended ? "bottom-14" : "bottom-3"
+              }`}
             >
               <ArrowDown size={12} /> Jump to bottom
             </motion.button>
@@ -292,13 +300,13 @@ function TerminalPaneComponent({ pane, isActive }: TerminalPaneProps) {
         </AnimatePresence>
 
         <AnimatePresence>
-          {findOpen && <FindBar key="find" entry={entry} suspended={ui.overlayOpen} onClose={actions.closeFind} />}
+          {findOpen && <FindBar key="find" entry={entry} theme={ui.terminalTheme} suspended={ui.overlayOpen} onClose={actions.closeFind} />}
         </AnimatePresence>
 
         {ended && (
           <div
             style={{ "--crt-duration": "380ms" } as React.CSSProperties}
-            className="crt-on absolute bottom-3 right-3 z-20 flex items-center gap-2 rounded-lg border border-border-strong bg-bg-glass px-2.5 py-1.5 text-[12px] shadow-[var(--shadow-lg)] backdrop-blur-xl"
+            className="crt-on absolute bottom-3 right-3 z-20 flex items-center gap-2 rounded-lg glass px-2.5 py-1.5 text-[12px] backdrop-blur-xl"
             onPointerDown={(e) => e.stopPropagation()}
           >
             <span className={state.status === "error" ? "text-danger" : "text-tx-secondary"}>

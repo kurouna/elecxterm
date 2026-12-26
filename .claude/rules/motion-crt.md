@@ -23,7 +23,9 @@ imperatively (`powerOn` / `powerOff` / `flash`); framer-motion exits use `CRT_EX
 - Apply an effect only to an element the size of the thing that appears: `Overlay` takes a required
   `width` so the effect box is the panel, not the whole window.
 - Don't put `crt-on` on an element positioned with a `translate` — the animation's transform replaces
-  it. Wrap the element instead.
+  it. Wrap the element instead. The same goes for framer-motion elements with `layout` or an animated
+  `scale` (toasts, overview cards): the effect goes on an inner element.
+- Effects on one element can overlap; only the latest one cleans up (`latestOnly` in `crt.ts`).
 - The tab-switch flash is suppressed when another effect (overview select) is already playing.
 - A tab's top line is its own element (`LINE_ON` / `LINE_OFF`): it shrinks to a dot when the tab stops
   being active or starts closing (`App` passes `closingTabIds` so the line goes out at once while the

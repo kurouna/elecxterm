@@ -28,6 +28,8 @@ export interface KeybindHandlers {
 export interface KeybindOptions extends KeybindHandlers {
   /** オーバーレイ（パレット・概要表示など）が開いている間は true */
   overlayOpen: boolean;
+  /** メニューが開いているか。開いている間はどのショートカットも実行しない */
+  isMenuOpen: () => boolean;
 }
 
 type Mods = "ctrl" | "ctrl+shift" | "ctrl+alt";
@@ -123,6 +125,10 @@ export function useKeybinds(options: KeybindOptions) {
       if (!binding) return;
 
       const opts = optionsRef.current;
+      if (opts.isMenuOpen()) {
+        e.preventDefault();
+        return;
+      }
       // オーバーレイ表示中は、そのオーバーレイ自身にキーを任せる
       if (opts.overlayOpen && !binding.global) return;
 

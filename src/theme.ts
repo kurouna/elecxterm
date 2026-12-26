@@ -210,11 +210,19 @@ export function applyScheme(base: ITheme, id: string, mode: ResolvedTheme): IThe
   };
 }
 
-/** 設定パネルの見本用: 背景・前景と基本 8 色 */
-export function schemePreview(id: string, mode: ResolvedTheme): { background: string; foreground: string; colors: string[] } {
+/** `#rrggbb` の色が暗いか（端末の背景に合わせて、上に重ねる色を選ぶ） */
+export function isDarkColor(hex: string | undefined): boolean {
+  const value = /^#([0-9a-f]{6})/i.exec(hex ?? "")?.[1];
+  if (!value) return true;
+  const [r, g, b] = [0, 2, 4].map((i) => Number.parseInt(value.slice(i, i + 2), 16));
+  return 0.299 * r + 0.587 * g + 0.114 * b < 128;
+}
+
+/** 設定パネルの見本用: 背景・前景と基本 6 色。`base` は UI テーマ由来の配色 */
+export function schemePreview(id: string, mode: ResolvedTheme, base: ITheme): { background: string; foreground: string; colors: string[] } {
   const c = schemeColors(id, mode);
   if (c) return { background: c.background, foreground: c.foreground, colors: c.ansi.slice(1, 7) };
-  const t = buildTerminalTheme(mode);
+  const t = base;
   return {
     background: t.background ?? "#000",
     foreground: t.foreground ?? "#fff",
