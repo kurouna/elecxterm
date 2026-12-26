@@ -138,7 +138,6 @@ function tabsFor(): unknown[] {
       renamed: true,
       color: "blue",
       activePaneId: "pane-git",
-      defaultCwd: PROJECT,
       layout: {
         id: "split-root",
         type: "horizontal",

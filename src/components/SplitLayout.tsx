@@ -2,6 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "
 import { LayoutNode, SplitNode } from "../types";
 import { TerminalPane } from "./TerminalPane";
 import { usePaneActions, useTabInfo } from "./PaneContext";
+import { evenRatios } from "../services/paneInfo";
 
 /** ドラッグでこれ以上小さくできない比率（各ペインの最小幅/高さ） */
 const MIN_RATIO = 0.05;
@@ -30,10 +31,6 @@ interface SplitContainerProps {
   node: SplitNode;
   activePane: string;
   path: readonly number[];
-}
-
-function evenRatios(n: number): number[] {
-  return Array<number>(n).fill(1 / n);
 }
 
 function SplitContainerInner({ node, activePane, path }: SplitContainerProps) {
@@ -130,6 +127,13 @@ function SplitContainerInner({ node, activePane, path }: SplitContainerProps) {
     [applyDelta, isHorizontal, commit]
   );
 
+  /** 均等割りに戻す（ダブルクリック / ハンドル上の Enter） */
+  const equalize = useCallback(() => {
+    const even = evenRatios(node);
+    setLocalRatios(even);
+    commit(even);
+  }, [node, commit, setLocalRatios]);
+
   /** ハンドルのキーボード操作（矢印キーで移動 / Enter で均等化） */
   const handleKeyDown = useCallback(
     (index: number, e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -142,20 +146,11 @@ function SplitContainerInner({ node, activePane, path }: SplitContainerProps) {
         commit(latestRatiosRef.current);
       } else if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        const even = evenRatios(node.children.length);
-        setLocalRatios(even);
-        commit(even);
+        equalize();
       }
     },
-    [applyDelta, isHorizontal, node.children.length, commit, setLocalRatios]
+    [applyDelta, isHorizontal, commit, equalize]
   );
-
-  /** ダブルクリックで均等割りに戻す */
-  const handleDoubleClick = useCallback(() => {
-    const even = evenRatios(node.children.length);
-    setLocalRatios(even);
-    commit(even);
-  }, [node.children.length, commit, setLocalRatios]);
 
   return (
     <div ref={containerRef} className={`flex h-full w-full ${isHorizontal ? "flex-row" : "flex-col"}`}>
@@ -187,7 +182,7 @@ function SplitContainerInner({ node, activePane, path }: SplitContainerProps) {
               }`}
               onPointerDown={(e) => handlePointerDown(index, e)}
               onKeyDown={(e) => handleKeyDown(index, e)}
-              onDoubleClick={handleDoubleClick}
+              onDoubleClick={equalize}
             >
               {/* 見た目より広い当たり判定（左右/上下に 4px ずつはみ出す） */}
               <div className={`absolute ${isHorizontal ? "inset-y-0 -inset-x-1" : "inset-x-0 -inset-y-1"}`} />

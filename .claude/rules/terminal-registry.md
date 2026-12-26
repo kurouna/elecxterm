@@ -32,7 +32,8 @@ and renders the header, find bar and exit banner — it must not own the lifecyc
 
 ## IPC
 
-`pty-bridge.ts` wraps `invoke()` for `create`, `write`, `resize`, `destroy`, `getCwd`. Output streams
+`pty-bridge.ts` wraps `invoke()` for `create`, `write`, `resize`, `ack`, `destroy`, `getDefaultCwd`,
+`getWindowsBuild`. Output streams
 over a Tauri `Channel<ArrayBuffer>` passed into `create` (raw bytes — no JSON array encoding); exit is
 the event `pty-exit-{id}` with `{ code }`; `create` resolves to the shell actually launched.
 
@@ -40,6 +41,26 @@ the event `pty-exit-{id}` with `{ code }`; `create` resolves to the shell actual
 stops it at that index for good: every later chunk queues and the pane goes silent. xterm's `write`
 throws past 50 MB of pending data, so `create` catches around `onData`. The dev mock delivers through
 the same indexed path (`runCallback`).
+
+**Flow control**: the registry acknowledges output in `ACK_BYTES` steps once xterm has parsed it, and the
+Rust reader stops above 2 MB unacknowledged, so a flood slows the command down instead of overflowing
+xterm. While the page is hidden, timers (and so xterm's parsing) nearly stop, so output is acknowledged
+on receipt; otherwise a minimised window would freeze its commands. Dropped output must be counted too.
+
+`syncPtySize` is the only sender of `resize_pty` and never repeats a size.
+
+## Matching ConPTY
+
+- `windowsPty` must carry the real build number (`detectWindowsBuild`, awaited before the first render).
+  Without it xterm pulls scrollback onto a growing screen and ConPTY's repaint overwrites those lines.
+- The Unicode 11 width table matches ConPTY for single emoji (2 cells); xterm's default says 1. ConPTY
+  adds up joined sequences (family emoji = 8), so the grapheme addon is the wrong fit.
+- A restart sends RIS (`ESC c`), not just a clear: the old program may have left the alternate screen,
+  mouse reporting or a hidden cursor.
+
+App-wide behaviour (copy on select, the multi-line paste question) is injected with
+`setTerminalBehavior`. Every paste path goes through `pasteToTerminal` or the `paste` capture listener.
+Links open on Ctrl+click only, plain URLs and OSC 8 alike.
 
 ## Renderer recovery
 

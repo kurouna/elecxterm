@@ -81,6 +81,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { label: "Copy selection (Ctrl+C only while text is selected)", keys: [KEYS.copy, "Ctrl+C"] },
       { label: "Paste", keys: [KEYS.paste, "Ctrl+Shift+V", "Right click"] },
+      { label: "Open link", keys: ["Ctrl+Click"] },
       { label: "Font size + / −", keys: [KEYS.fontUp, KEYS.fontDown] },
       { label: "Reset font size", keys: [KEYS.fontReset] },
       { label: "Restart exited shell", keys: ["Enter"] },

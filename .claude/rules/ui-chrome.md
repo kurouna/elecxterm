@@ -38,9 +38,15 @@ Tab colors: `Tab.color` + `src/tabColors.ts` (`tabAccent`), shared by the tab ba
 `PaneOverview.tsx` shows all panes across tabs as live cards (`Ctrl+Shift+O`) and hosts the
 hold-to-switch MRU mode (`Ctrl+Tab`, commit on Ctrl release; `services/modifiers.ts` tracks Ctrl so
 quick taps work). `CommandPalette.tsx` is fuzzy search plus recents, with "Go to" pane/tab items only
-while searching. `Prompt.tsx` is rename only. All overlays share `Overlay` from `ui.tsx`.
+while searching. `Prompt.tsx` is rename only. All but the overview share `Overlay` from `ui.tsx`,
+which owns Esc, the Tab trap and the initial focus — don't add key listeners per dialog. It listens in
+the bubble phase, so a component inside can claim a key with `preventDefault`.
 
 A pane never auto-focuses while an overlay is open — keystrokes would leak into the shell.
+
+The window chrome never keeps the keyboard: `returnFocus` in `App.tsx` runs after every click and gives
+focus back to the active terminal unless an overlay, a menu or a text field has it. Tab menus report
+through `onMenuOpenChange`.
 
 ## Theming
 

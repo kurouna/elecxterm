@@ -26,7 +26,6 @@ export interface Tab {
   renamed?: boolean;
   layout: LayoutNode;
   activePaneId: string;
-  defaultCwd?: string;
   /** アクティブペインを最大化表示しているか（tmux の zoom 相当） */
   zoomed?: boolean;
   /** ユーザーが付けたタブの識別色。未指定ならタブの順番から自動で決める */
@@ -53,6 +52,14 @@ export interface Preferences {
   windowMaterial: WindowMaterial;
   /** この秒数以上かかったコマンドの完了を通知する（0 = 通知しない） */
   notifyAfterSeconds: number;
+  /** 新しいタブで起動するシェル（実行ファイル名またはパス） */
+  defaultShell: string;
+  /** 選択してマウスを離したら自動でコピーする */
+  copyOnSelect: boolean;
+  /** 複数行の貼り付けを確認する（貼った行がそのまま実行されるため） */
+  warnMultilinePaste: boolean;
+  /** 遡れる行数 */
+  scrollback: number;
 }
 
 /** ペインのステータス */

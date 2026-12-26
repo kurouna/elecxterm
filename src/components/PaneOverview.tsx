@@ -169,8 +169,8 @@ function OverviewSurface({
   }, [revealed]);
 
   useEffect(() => {
-    if (mode === "browse") inputRef.current?.focus();
-  }, [mode]);
+    if (mode === "browse" && !suspended) inputRef.current?.focus();
+  }, [mode, suspended]);
 
   // 選択中のカードを見える位置へ
   useEffect(() => {
@@ -362,7 +362,7 @@ function OverviewSurface({
                   className="min-w-0 flex-1 bg-transparent text-[12.5px] text-tx-primary outline-none placeholder:text-tx-muted"
                 />
                 {query && (
-                  <button type="button" aria-label="Clear filter" onClick={() => setQuery("")} className="text-tx-muted hover:text-tx-primary">
+                  <button type="button" aria-label="Clear filter" onMouseDown={(e) => e.preventDefault()} onClick={() => setQuery("")} className="text-tx-muted hover:text-tx-primary">
                     <X size={13} />
                   </button>
                 )}

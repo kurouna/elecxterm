@@ -1,4 +1,4 @@
-import { LayoutNode, PaneNode, Tab } from "../types";
+import { LayoutNode, PaneNode, SplitNode, Tab } from "../types";
 import { PaneVolatileState } from "./PaneStateStore";
 
 /**
@@ -41,10 +41,10 @@ export function basename(path?: string): string {
 /** ホームディレクトリ配下を `~` に縮めた表記 */
 export function shortenPath(path: string | undefined, home: string | undefined): string {
   if (!path) return "";
-  if (home && path.toLowerCase().startsWith(home.toLowerCase())) {
-    return `~${path.slice(home.length)}`;
-  }
-  return path;
+  if (!home || !path.toLowerCase().startsWith(home.toLowerCase())) return path;
+  const rest = path.slice(home.length);
+  // 名前の途中まで同じだけの別のディレクトリ（C:\\Users\\shin と C:\\Users\\shinsaku）は縮めない
+  return rest === "" || /^[\\/]/.test(rest) ? `~${rest}` : path;
 }
 
 /**
@@ -99,6 +99,18 @@ export function tabTitle(tab: Tab, states: Record<string, PaneVolatileState>): s
   if (tab.renamed) return tab.name;
   const pane = findPane(tab.layout, tab.activePaneId);
   return pane ? paneTitle(pane, states[pane.id]) : tab.name;
+}
+
+/** `direction` の向きに並ぶペインの数。同じ向きの入れ子は 1 列とみなして中まで数える */
+function paneSpan(node: LayoutNode, direction: SplitNode["type"]): number {
+  return node.type === direction ? node.children.reduce((sum, child) => sum + paneSpan(child, direction), 0) : 1;
+}
+
+/** 入れ子の中のペインまで含めて同じ大きさになる分割比率 */
+export function evenRatios(node: SplitNode): number[] {
+  const spans = node.children.map((child) => paneSpan(child, node.type));
+  const total = spans.reduce((a, b) => a + b, 0);
+  return spans.map((span) => span / total);
 }
 
 /** 正規化座標 (0..1) でのペインの矩形。概要表示のミニマップに使う */

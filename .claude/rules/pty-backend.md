@@ -18,12 +18,18 @@ access.
 2. **Waiter** — owns the child and blocks in `wait()`, then emits `pty-exit-{id}` with the exit code.
 
 Kill goes through a cloned `ChildKiller`, so there is no polling and no lock contention. Writes take a
-`parking_lot::Mutex` on the writer. A duplicate id (frontend reload) destroys the stale PTY and recreates
-it. `destroy_pty()` removes the entry from the DashMap, kills, and drops the instance on a blocking
+`parking_lot::Mutex` on the writer. `on_page_load` destroys every PTY when the
+page reloads, since restarted shells (`_rN`) would otherwise be orphaned. `destroy_pty()` removes the entry from the DashMap, kills, and drops the instance on a blocking
 thread, because `ClosePseudoConsole` can block.
 
+The reader pauses while the frontend is behind (`flow_control.rs`). Anything that tears a PTY down must go
+through `PtyInstance::shut_down`, which releases a paused reader first.
+
+`tauri-plugin-single-instance` is registered in release builds only, so a dev build runs beside the
+installed app.
+
 Shell integration: cmd gets a `PROMPT` env prefixed with OSC 9;9; pwsh gets an `-EncodedCommand`
-wrapping `prompt`. `ELECXTERM_NO_SHELL_INTEGRATION` disables it.
+wrapping `prompt` (it restores a failed `$?` before calling the user's prompt). `ELECXTERM_NO_SHELL_INTEGRATION` disables it.
 
 `commands.rs` holds the Tauri IPC endpoints; they delegate to `PtyManager` and convert errors to strings
 for IPC serialization.

@@ -78,7 +78,7 @@ class PaneStateStore {
   /** ペインの生成を記録する（活動検知の猶予の起点） */
   register(id: string) {
     this.createdAt.set(id, Date.now());
-    this.update(id, { status: "starting", exitCode: undefined, runningCommand: undefined });
+    this.update(id, { status: "starting", title: undefined, exitCode: undefined, runningCommand: undefined });
   }
 
   /** 状態を部分更新する。実際に値が変わったときだけ通知する */

@@ -47,6 +47,7 @@ function TerminalPaneComponent({ pane, isActive }: TerminalPaneProps) {
     lineHeight: ui.preferences.lineHeight,
     cursorStyle: ui.preferences.cursorStyle,
     cursorBlink: ui.preferences.cursorBlink,
+    scrollback: ui.preferences.scrollback,
     theme: ui.terminalTheme,
   };
 
@@ -291,7 +292,7 @@ function TerminalPaneComponent({ pane, isActive }: TerminalPaneProps) {
         </AnimatePresence>
 
         <AnimatePresence>
-          {findOpen && <FindBar key="find" entry={entry} onClose={actions.closeFind} />}
+          {findOpen && <FindBar key="find" entry={entry} suspended={ui.overlayOpen} onClose={actions.closeFind} />}
         </AnimatePresence>
 
         {ended && (
@@ -308,7 +309,10 @@ function TerminalPaneComponent({ pane, isActive }: TerminalPaneProps) {
             <button
               type="button"
               className="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-0.5 font-medium text-accent-contrast hover:opacity-90"
-              onClick={() => restartTerminal(pane.id)}
+              onClick={() => {
+                actions.focusPane(pane.id);
+                restartTerminal(pane.id);
+              }}
             >
               <RotateCcw size={12} /> Restart
             </button>

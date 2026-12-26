@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { FolderOpen, Minus, Monitor, Moon, Plus, RotateCcw, Settings, Sun, X } from "lucide-react";
-import { CursorStyle, DimLevel, Preferences, WindowMaterial } from "../types";
+import { CursorStyle, DimLevel, PaneNode, Preferences, WindowMaterial } from "../types";
+import { usePaneState } from "../hooks/usePaneState";
+import { DEFAULT_SHELL, PWSH_SHELL } from "../shells";
 import { ResolvedTheme, schemePreview, TERMINAL_SCHEMES } from "../theme";
 import { Theme } from "../ThemeContext";
 import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, DEFAULT_PREFERENCES, FONT_SIZE_MAX, FONT_SIZE_MIN } from "../hooks/useLayout";
@@ -23,8 +25,8 @@ interface SettingsPanelProps {
   onShowPaneHeadersChange: (show: boolean) => void;
   startDirectory: string;
   onStartDirectoryChange: (dir: string) => void;
-  /** アクティブペインの現在のディレクトリ（「ここを使う」ボタン用） */
-  currentDirectory?: string;
+  /** 「ここを使う」ボタンで現在のディレクトリを使うペイン */
+  activePane?: PaneNode;
   resolvedTheme: ResolvedTheme;
   /** Mica が使える環境（Windows 11）か */
   micaSupported: boolean;
@@ -56,19 +58,6 @@ function primaryFont(fontFamily: string): string {
 
 export function SettingsPanel(props: SettingsPanelProps) {
   const { open, onClose } = props;
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onClose]);
 
   return (
     <Overlay open={open} onClose={onClose} align="center" label="Settings" width={720}>
@@ -104,7 +93,7 @@ function SettingsBody({
   onShowPaneHeadersChange,
   startDirectory,
   onStartDirectoryChange,
-  currentDirectory,
+  activePane,
   resolvedTheme,
   micaSupported,
 }: SettingsPanelProps) {
@@ -114,9 +103,20 @@ function SettingsBody({
   useEffect(() => setCustomFont(fontFamily), [fontFamily]);
   useEffect(() => setDir(startDirectory), [startDirectory]);
 
+  const paneState = usePaneState(activePane?.id ?? "");
+  const currentDirectory = paneState.cwd ?? activePane?.cwd;
+
+  const { defaultShell } = preferences;
+  const presetShell = defaultShell === DEFAULT_SHELL || defaultShell === PWSH_SHELL;
+  const [customShell, setCustomShell] = useState(!presetShell);
+  const [shellPath, setShellPath] = useState(presetShell ? "" : defaultShell);
+  const commitShell = () => {
+    if (shellPath.trim()) onPreferencesChange({ defaultShell: shellPath.trim() });
+  };
+
   const current = primaryFont(fontFamily);
   const commitDir = (value: string) => {
-    if (value.trim() && value.trim() !== startDirectory) onStartDirectoryChange(value.trim());
+    if (value.trim() !== startDirectory) onStartDirectoryChange(value.trim());
   };
 
   return (
@@ -230,6 +230,30 @@ function SettingsBody({
         </div>
       </Section>
 
+      <Section title="Terminal behavior">
+        <Row label="Copy on select" hint="Copies the selection when you release the mouse">
+          <Toggle checked={preferences.copyOnSelect} onChange={(copyOnSelect) => onPreferencesChange({ copyOnSelect })} label="Copy on select" />
+        </Row>
+        <Row label="Multi-line paste" hint="Asks first when the shell would run the pasted lines">
+          <Toggle
+            checked={preferences.warnMultilinePaste}
+            onChange={(warnMultilinePaste) => onPreferencesChange({ warnMultilinePaste })}
+            label="Warn before pasting multiple lines"
+          />
+        </Row>
+        <Row label="Scrollback" hint="Lines kept per pane. More lines use more memory.">
+          <Segmented
+            value={String(preferences.scrollback)}
+            options={[
+              { value: "1000", label: "1,000" },
+              { value: "10000", label: "10,000" },
+              { value: "50000", label: "50,000" },
+            ]}
+            onChange={(v) => onPreferencesChange({ scrollback: Number(v) })}
+          />
+        </Row>
+      </Section>
+
       <Section title="Cursor">
         <Row label="Style">
           <Segmented<CursorStyle>
@@ -301,7 +325,37 @@ function SettingsBody({
         </Row>
       </Section>
 
-      <Section title="Startup">
+      <Section title="New tabs">
+        <Row label="Default shell" hint="For new tabs. The split keys keep their own shells.">
+          <Segmented
+            value={customShell ? "custom" : defaultShell}
+            options={[
+              { value: DEFAULT_SHELL, label: "Command Prompt" },
+              { value: PWSH_SHELL, label: "PowerShell" },
+              { value: "custom", label: "Custom" },
+            ]}
+            onChange={(v) => {
+              setCustomShell(v === "custom");
+              if (v !== "custom") onPreferencesChange({ defaultShell: v });
+            }}
+          />
+        </Row>
+        {customShell && (
+          <Row label="Shell path" hint="An executable on PATH, or its full path">
+            <input
+              value={shellPath}
+              aria-label="Shell path"
+              placeholder="wsl.exe or C:\Program Files\Git\bin\bash.exe"
+              onChange={(e) => setShellPath(e.target.value)}
+              onBlur={commitShell}
+              onKeyDown={(e) => {
+                if (!e.nativeEvent.isComposing && e.key === "Enter") commitShell();
+              }}
+              spellCheck={false}
+              className="h-8 w-full min-w-0 rounded-md border border-border-strong bg-bg-main px-2.5 font-mono text-[12px] text-tx-primary outline-none focus:border-accent placeholder:text-tx-muted"
+            />
+          </Row>
+        )}
         <Row label="Start directory" hint="Where new tabs open. Splits open in the current pane's directory.">
           <div className="flex w-full min-w-0 gap-1.5">
             <input
@@ -340,6 +394,7 @@ function SettingsBody({
             onFontFamilyChange(DEFAULT_FONT_FAMILY);
             onFontSizeChange(DEFAULT_FONT_SIZE);
             onPreferencesChange(DEFAULT_PREFERENCES);
+            setCustomShell(false);
             onShowPaneHeadersChange(true);
           }}
           className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] text-tx-muted hover:bg-tx-primary/[0.06] hover:text-tx-primary"

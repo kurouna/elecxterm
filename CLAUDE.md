@@ -35,12 +35,14 @@ No linter is configured; TypeScript strict mode is the only static check.
 | `src/services/terminalRegistry.ts` | xterm + PTY lifecycle outside React, keyed by pane id |
 | `src/services/PaneStateStore.ts` | volatile pane state (status, cwd, activity), focus, MRU |
 | `src/services/paneInfo.ts` | pure tree-walking and title/path helpers — reuse, don't re-implement |
+| `src/shells.ts` | shell executables and the new-tab choices — don't hard-code shell names |
 | `src/pty-bridge.ts` | thin wrapper over the Tauri `invoke()` PTY commands |
 | `src/components/` | `TerminalPane` (host only), `SplitLayout`, `TitleBar`/`TabBar`, overlays |
 | `src/hooks/useKeybinds.ts` + `src/keymap.ts` | global shortcuts and their display strings |
 | `src/theme.ts`, `src/ThemeContext.tsx`, `src/index.css` | theme vars, xterm theme, color schemes |
 | `src/styles/crt.css` + `src/services/crt.ts` | CRT motion effects |
 | `src-tauri/src/pty_manager.rs` | `PtyManager`: spawn, reader/waiter threads, shell integration |
+| `src-tauri/src/flow_control.rs` | back-pressure between the PTY reader and xterm |
 | `src-tauri/src/commands.rs` | Tauri IPC endpoints delegating to `PtyManager` |
 | `e2e/`, `scripts/capture-screenshots.ps1` | Playwright specs; README screenshot capture |
 

@@ -30,9 +30,6 @@ export function Prompt({ request, onClose }: PromptProps) {
       e.preventDefault();
       request?.onSubmit(value);
       onClose();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
     }
   };
 

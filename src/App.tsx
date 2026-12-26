@@ -4,7 +4,7 @@ import { TitleBar } from "./components/TitleBar";
 import { TabBar } from "./components/TabBar";
 import { TabContent } from "./components/TabContent";
 import { StatusBar } from "./components/StatusBar";
-import { CommandPalette, GOTO_CATEGORY } from "./components/CommandPalette";
+import { CommandPalette } from "./components/CommandPalette";
 import { Prompt, PromptRequest } from "./components/Prompt";
 import { PaneOverview, OverviewMode } from "./components/PaneOverview";
 import { ShortcutHelp } from "./components/ShortcutHelp";
@@ -13,22 +13,32 @@ import { runThemeTransition } from "./themeTransition";
 import { NotificationOverlay, Toast, ToastAction, ToastType } from "./components/NotificationOverlay";
 import { PaneActions, PaneActionsContext, PaneUi, PaneUiContext } from "./components/PaneContext";
 import { ptyBridge } from "./pty-bridge";
-import { useLayout, DEFAULT_FONT_SIZE, MAX_PANES, DEFAULT_SHELL, PWSH_SHELL } from "./hooks/useLayout";
+import { useLayout, DEFAULT_FONT_SIZE, MAX_PANES } from "./hooks/useLayout";
+import { useFileDrop } from "./hooks/useFileDrop";
 import { useKeybinds } from "./hooks/useKeybinds";
 import { useWindowMaterial } from "./hooks/useWindowMaterial";
 import { useCommandNotifications } from "./hooks/useCommandNotifications";
 import { applyScheme } from "./theme";
-import { useAllPaneStates } from "./hooks/usePaneState";
 import { CommandItem } from "./types";
 import { Theme, useTheme } from "./ThemeContext";
-import { clearTerminal, focusTerminal, getRunningCommand, restartTerminal } from "./services/terminalRegistry";
+import { clearTerminal, focusTerminal, getRunningCommand, restartTerminal, setTerminalBehavior } from "./services/terminalRegistry";
+import { revealWindow } from "./services/revealWindow";
 import { paneStateStore } from "./services/PaneStateStore";
-import { collectPaneIds, collectPanes, findPane, paneTitle, shortenPath, tabTitle } from "./services/paneInfo";
+import { collectPaneIds, findPane, tabTitle } from "./services/paneInfo";
 import { ConfirmDialog, ConfirmRequest } from "./components/ConfirmDialog";
 import { FontSizeHud } from "./components/FontSizeHud";
 import { WelcomeCard } from "./components/WelcomeCard";
 import { KEYS } from "./keymap";
+import { DEFAULT_SHELL, PWSH_SHELL, shellChoices } from "./shells";
 import { flyFrom, paneElement, powerOff, powerOn, suppressTabFlash, tabContentElement } from "./services/crt";
+
+/** 確認ダイアログに並べる貼り付け内容の行数 */
+const PASTE_PREVIEW_LINES = 8;
+
+/** 実行中のコマンド（シェル統合で分かっているもの） */
+function runningCommands(paneIds: string[]): string[] {
+  return paneIds.map(getRunningCommand).filter((c): c is string => !!c);
+}
 
 type Overlay =
   | { kind: "palette" }
@@ -62,7 +72,8 @@ function App() {
   );
   const dismissToast = useCallback((id: number) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
 
-  const layout = useLayout({ onNotification: notify });
+  const canCloseWindowRef = useRef<() => boolean>(() => true);
+  const layout = useLayout({ onNotification: notify, canCloseWindow: () => canCloseWindowRef.current() });
   const {
     isLoaded,
     tabs,
@@ -73,7 +84,6 @@ function App() {
     fontSize,
     showPaneHeaders,
   } = layout;
-  const states = useAllPaneStates();
   const { preferences } = layout;
 
   // 端末の配色: プリセットが選ばれていればそれを、無ければ UI テーマ由来の配色を使う
@@ -103,8 +113,7 @@ function App() {
     if (!isLoaded) return;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        document.documentElement.style.visibility = "visible";
-        getCurrentWindow().show().catch(() => {});
+        revealWindow();
       });
     });
   }, [isLoaded]);
@@ -113,13 +122,68 @@ function App() {
   const overlayOpen = overlay !== null || prompt !== null || confirm !== null;
   const closeConfirm = useCallback(() => setConfirm(null), []);
 
+  // ---- フォーカス ---------------------------------------------------------
+  const focusRef = useRef({ activePane, overlayOpen });
+  focusRef.current = { activePane, overlayOpen };
+  const menuOpenRef = useRef(false);
   /**
-   * 閉じる操作のガード。シェル統合で「コマンド実行中」と分かっているペインを含む場合は
+   * 入力先をアクティブな端末へ戻す。ウィンドウの枠（タブ・ボタン・ステータスバー）は操作しても
+   * フォーカスを持ち続けない。ダイアログ・メニューの表示中や、入力欄を使っている間は何もしない。
+   */
+  const returnFocus = useCallback(() => {
+    requestAnimationFrame(() => {
+      const { activePane, overlayOpen } = focusRef.current;
+      if (overlayOpen || menuOpenRef.current || !activePane) return;
+      if (!document.activeElement?.matches("input, textarea")) focusTerminal(activePane);
+    });
+  }, []);
+  useEffect(() => {
+    // 途中で伝播を止める部品があるので capture で受ける
+    window.addEventListener("click", returnFocus, true);
+    window.addEventListener("auxclick", returnFocus, true);
+    return () => {
+      window.removeEventListener("click", returnFocus, true);
+      window.removeEventListener("auxclick", returnFocus, true);
+    };
+  }, [returnFocus]);
+  const handleMenuOpenChange = useCallback(
+    (open: boolean) => {
+      menuOpenRef.current = open;
+      if (!open) returnFocus();
+    },
+    [returnFocus]
+  );
+
+  useFileDrop({ enabled: !overlayOpen, focusPane: layout.focusPane });
+
+  // 自動コピーと、複数行の貼り付けの確認
+  useEffect(() => {
+    setTerminalBehavior({
+      copyOnSelect: preferences.copyOnSelect,
+      confirmPaste: !preferences.warnMultilinePaste
+        ? null
+        : (text, paste) => {
+            const lines = text.replace(/[\r\n]+$/, "").split(/\r\n|\r|\n/);
+            const hidden = lines.length - PASTE_PREVIEW_LINES;
+            setConfirm({
+              title: "Paste multiple lines?",
+              message: `The shell may run each of these ${lines.length} lines as soon as it is pasted.`,
+              items: [...lines.slice(0, PASTE_PREVIEW_LINES), ...(hidden > 0 ? [`… ${hidden} more`] : [])],
+              confirmLabel: "Paste",
+              tone: "neutral",
+              onConfirm: paste,
+            });
+          },
+    });
+  }, [preferences.copyOnSelect, preferences.warnMultilinePaste]);
+
+  /**
+   * コマンドを止める操作のガード。シェル統合で「コマンド実行中」と分かっているペインを含む場合は
    * 確認を挟む（開発サーバーなどを Ctrl+Shift+W のうっかりで止めてしまわないように）。
    */
-  const guardClose = useCallback(
-    (paneIds: string[], title: string, confirmLabel: string, run: () => void) => {
-      const running = paneIds.map(getRunningCommand).filter((c): c is string => !!c);
+  const guardRunning = useCallback(
+    (paneIds: string[], title: string, confirmLabel: string, run: () => void, action = "Closing") => {
+      const running = runningCommands(paneIds);
       if (running.length === 0) {
         run();
         return;
@@ -128,8 +192,8 @@ function App() {
         title,
         message:
           running.length === 1
-            ? "A command is still running. Closing will stop it."
-            : `${running.length} commands are still running. Closing will stop them.`,
+            ? `A command is still running. ${action} will stop it.`
+            : `${running.length} commands are still running. ${action} will stop them.`,
         items: running,
         confirmLabel,
         onConfirm: run,
@@ -215,30 +279,50 @@ function App() {
 
   const closePaneSafe = useCallback(
     (paneId: string, animate = true) =>
-      guardClose([paneId], "Close pane?", "Close pane", () => void closePaneAnimated(paneId, animate)),
-    [guardClose, closePaneAnimated]
+      guardRunning([paneId], "Close pane?", "Close pane", () => void closePaneAnimated(paneId, animate)),
+    [guardRunning, closePaneAnimated]
   );
   const closeTabSafe = useCallback(
     (tabId: string) => {
       const tab = tabs.find((t) => t.id === tabId);
       if (!tab) return;
-      guardClose(collectPaneIds(tab.layout), "Close tab?", "Close tab", () => void closeTabAnimated(tabId));
+      guardRunning(collectPaneIds(tab.layout), "Close tab?", "Close tab", () => void closeTabAnimated(tabId));
     },
-    [tabs, guardClose, closeTabAnimated]
+    [tabs, guardRunning, closeTabAnimated]
   );
   const closeOtherTabsSafe = useCallback(
     (keepId: string) => {
       const ids = tabs.filter((t) => t.id !== keepId).flatMap((t) => collectPaneIds(t.layout));
-      guardClose(ids, "Close other tabs?", "Close tabs", () => layout.closeOtherTabs(keepId));
+      guardRunning(ids, "Close other tabs?", "Close tabs", () => layout.closeOtherTabs(keepId));
     },
-    [tabs, guardClose, layout.closeOtherTabs]
+    [tabs, guardRunning, layout.closeOtherTabs]
   );
+  const restartPaneSafe = useCallback(
+    (paneId: string) =>
+      guardRunning([paneId], "Restart shell?", "Restart", () => restartTerminal(paneId), "Restarting"),
+    [guardRunning]
+  );
+  // ウィンドウを閉じるとき。確認が要るなら閉じるのを取り消し、確定されたら保存してから閉じ直す
+  canCloseWindowRef.current = () => {
+    const ids = tabs.flatMap((t) => collectPaneIds(t.layout));
+    if (runningCommands(ids).length === 0) return true;
+    // 最小化したままタスクバーから閉じられても、確認が見えるようにする
+    getCurrentWindow().unminimize().catch(() => {});
+    guardRunning(ids, "Close elecxterm?", "Close", () => {
+      void layout.saveNow().finally(() => getCurrentWindow().destroy());
+    });
+    return false;
+  };
 
   const closeOverlay = useCallback(() => setOverlay(null), []);
   const closePrompt = useCallback(() => setPrompt(null), []);
   const toggleOverlay = useCallback(
-    (next: Exclude<Overlay, null>) => setOverlay((cur) => (cur?.kind === next.kind ? null : next)),
-    []
+    (next: Exclude<Overlay, null>) => {
+      // 確認や名前の入力に答えるまでは、その裏で別のものを開かない
+      if (confirm || prompt) return;
+      setOverlay((cur) => (cur?.kind === next.kind ? null : next));
+    },
+    [confirm, prompt]
   );
 
   const openFind = useCallback(
@@ -249,11 +333,9 @@ function App() {
     [layout.focusPane]
   );
   const closeFind = useCallback(() => {
-    setFindPaneId((id) => {
-      if (id) requestAnimationFrame(() => focusTerminal(id));
-      return null;
-    });
-  }, []);
+    setFindPaneId(null);
+    if (findPaneId) requestAnimationFrame(() => focusTerminal(findPaneId));
+  }, [findPaneId]);
 
   /** テーマを切り替える（押した位置から円形に広がるトランジション付き） */
   const changeTheme = useCallback(
@@ -386,44 +468,18 @@ function App() {
   const activePaneNode = activeTab ? findPane(activeTab.layout, activePane) : undefined;
   const multiPane = activeTab ? activeTab.layout.type !== "pane" : false;
 
-  // ペイン・タブへのジャンプ項目（検索語があるときだけパレットに出る）
-  const gotoCommands: CommandItem[] = useMemo(
-    () =>
-      tabs.flatMap((tab, tabIndex) => {
-        const label = tabTitle(tab, states);
-        const panes = collectPanes(tab.layout);
-        const tabItem: CommandItem = {
-          id: `goto-tab-${tab.id}`,
-          label: `Tab ${tabIndex + 1}: ${label}`,
-          description: `${panes.length} pane${panes.length > 1 ? "s" : ""}`,
-          category: GOTO_CATEGORY,
-          shortcut: tabIndex < 9 ? `Ctrl+Alt+${tabIndex + 1}` : undefined,
-          action: () => layout.setActiveTabId(tab.id),
-        };
-        const paneItems = panes.map((pane): CommandItem => {
-          const state = states[pane.id];
-          const cwd = state?.cwd ?? pane.cwd;
-          return {
-            id: `goto-pane-${pane.id}`,
-            label: `${paneTitle(pane, state)} — ${label}`,
-            description: shortenPath(cwd, homeDir),
-            keywords: `${cwd ?? ""} ${state?.title ?? ""} ${pane.shell ?? ""}`,
-            category: GOTO_CATEGORY,
-            action: () => layout.focusPane(pane.id),
-          };
-        });
-        return [tabItem, ...(panes.length > 1 ? paneItems : [])];
-      }),
-    [tabs, states, homeDir, layout.setActiveTabId, layout.focusPane]
-  );
-
   const commands: CommandItem[] = useMemo(
     () => [
       { id: "overview", label: "Show Pane Overview", shortcut: KEYS.overview, category: "View", keywords: "expose mission control all panes switch", action: () => setOverlay({ kind: "overview", mode: "browse", direction: 1 }) },
       { id: "shortcuts", label: "Show Keyboard Shortcuts", shortcut: KEYS.help, category: "View", keywords: "help keys", action: () => setOverlay({ kind: "help" }) },
       { id: "toggle-headers", label: showPaneHeaders ? "Hide Pane Headers" : "Show Pane Headers", category: "View", action: layout.togglePaneHeaders },
-      { id: "new-tab", label: "New Tab (Command Prompt)", shortcut: KEYS.newTab, category: "Tab", action: () => layout.addTab(DEFAULT_SHELL) },
-      { id: "new-tab-pwsh", label: "New Tab (PowerShell)", category: "Tab", action: () => layout.addTab(PWSH_SHELL) },
+      ...shellChoices(preferences.defaultShell).map(({ id, shell, label, shortcut }) => ({
+        id,
+        label: `New Tab (${label})`,
+        shortcut,
+        category: "Tab",
+        action: () => layout.addTab(shell),
+      })),
       { id: "rename-tab", label: "Rename Tab…", category: "Tab", action: openRenamePrompt },
       { id: "next-tab", label: "Next Tab", shortcut: KEYS.nextTab, category: "Tab", action: layout.nextTab },
       { id: "prev-tab", label: "Previous Tab", shortcut: KEYS.prevTab, category: "Tab", action: layout.prevTab },
@@ -443,7 +499,7 @@ function App() {
       { id: "close-pane", label: "Close Pane", shortcut: KEYS.closePane, category: "Pane", action: () => activePane && closePaneSafe(activePane) },
       { id: "find", label: "Find in Terminal", shortcut: KEYS.find, category: "Terminal", keywords: "search", action: () => activePane && openFind(activePane) },
       { id: "clear", label: "Clear Scrollback", category: "Terminal", action: () => activePane && clearTerminal(activePane) },
-      { id: "restart", label: "Restart Shell", category: "Terminal", keywords: "respawn reload", action: () => activePane && restartTerminal(activePane) },
+      { id: "restart", label: "Restart Shell", category: "Terminal", keywords: "respawn reload", action: () => activePane && restartPaneSafe(activePane) },
       {
         id: "copy-cwd",
         label: "Copy Current Directory Path",
@@ -462,12 +518,11 @@ function App() {
       { id: "theme-dark", label: "Theme: Midnight (Dark)", category: "Theme", action: () => changeTheme("dark") },
       { id: "theme-light", label: "Theme: Daylight (Light)", category: "Theme", action: () => changeTheme("light") },
       { id: "theme-system", label: "Theme: Follow System", category: "Theme", action: () => changeTheme("system") },
-      ...gotoCommands,
     ],
     [
       layout.togglePaneHeaders, layout.addTab, layout.nextTab, layout.prevTab, layout.equalizePanes,
       layout.nextPane, layout.prevPane, layout.firstPane, layout.lastPane, layout.updateFontSize,
-      activeTab, activeTabId, activePane, activePaneNode, fontSize, showPaneHeaders, gotoCommands,
+      activeTab, activeTabId, activePane, activePaneNode, fontSize, showPaneHeaders, preferences.defaultShell, restartPaneSafe,
       splitActive, openFind, openRenamePrompt, toggleZoomAnimated, movePaneToNewTabAnimated, closePaneSafe, closeTabSafe, closeOtherTabsSafe, copyText, notify, changeTheme, toggleTheme, resolvedTheme,
     ]
   );
@@ -489,12 +544,12 @@ function App() {
           onTabClose={closeTabSafe}
           onCloseOthers={closeOtherTabsSafe}
           onTabColor={layout.setTabColor}
-          onTabRename={(id, name) => {
-            layout.renameTab(id, name);
-            if (activePane) requestAnimationFrame(() => focusTerminal(activePane));
-          }}
+          onTabRename={layout.renameTab}
           onTabReorder={layout.reorderTabs}
-          onTabAdd={(shell) => layout.addTab(shell)}
+          onTabAdd={layout.addTab}
+          defaultShell={preferences.defaultShell}
+          onMenuOpenChange={handleMenuOpenChange}
+          onReturnFocus={returnFocus}
         />
       </TitleBar>
 
@@ -540,7 +595,12 @@ function App() {
         onDismiss={closeOverlay}
       />
 
-      <CommandPalette isOpen={overlay?.kind === "palette"} onClose={closeOverlay} commands={commands} />
+      <CommandPalette
+        isOpen={overlay?.kind === "palette"}
+        onClose={closeOverlay}
+        commands={commands}
+        goto={{ tabs, homeDir, onSelectTab: layout.setActiveTabId, onFocusPane: layout.focusPane }}
+      />
       <ShortcutHelp open={overlay?.kind === "help"} onClose={closeOverlay} />
       <SettingsPanel
         open={overlay?.kind === "settings"}
@@ -557,9 +617,9 @@ function App() {
         micaSupported={micaSupported === true}
         showPaneHeaders={showPaneHeaders}
         onShowPaneHeadersChange={layout.setShowPaneHeaders}
-        startDirectory={activeTab?.defaultCwd ?? layout.appDefaultCwd ?? ""}
-        onStartDirectoryChange={(dir) => activeTab && layout.updateTabCwd(activeTab.id, dir)}
-        currentDirectory={states[activePane]?.cwd ?? activePaneNode?.cwd}
+        startDirectory={layout.appDefaultCwd ?? ""}
+        onStartDirectoryChange={layout.updateAppDefaultCwd}
+        activePane={activePaneNode}
       />
       <Prompt request={prompt} onClose={closePrompt} />
       <ConfirmDialog request={confirm} onClose={closeConfirm} />

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { DEFAULT_SHELL, PWSH_SHELL } from "../shells";
 
 export interface KeybindHandlers {
   onCommandPalette: () => void;
@@ -64,10 +65,10 @@ const BINDINGS: Binding[] = [
   // Ctrl+Shift+.（> と同じキー）は設定パネル。最後のペインは End に移した
   { mods: "ctrl+shift", keys: [">", "."], codes: ["Period"], run: (h) => h.onSettings(), global: true, noRepeat: true },
   { mods: "ctrl+shift", keys: ["End"], run: (h) => h.onLastPane() },
-  { mods: "ctrl+shift", keys: ["d"], run: (h) => h.onSplitHorizontal("cmd.exe"), noRepeat: true },
-  { mods: "ctrl+shift", keys: ["e"], run: (h) => h.onSplitVertical("cmd.exe"), noRepeat: true },
-  { mods: "ctrl+alt", keys: ["d"], run: (h) => h.onSplitHorizontal("pwsh.exe"), noRepeat: true },
-  { mods: "ctrl+alt", keys: ["e"], run: (h) => h.onSplitVertical("pwsh.exe"), noRepeat: true },
+  { mods: "ctrl+shift", keys: ["d"], run: (h) => h.onSplitHorizontal(DEFAULT_SHELL), noRepeat: true },
+  { mods: "ctrl+shift", keys: ["e"], run: (h) => h.onSplitVertical(DEFAULT_SHELL), noRepeat: true },
+  { mods: "ctrl+alt", keys: ["d"], run: (h) => h.onSplitHorizontal(PWSH_SHELL), noRepeat: true },
+  { mods: "ctrl+alt", keys: ["e"], run: (h) => h.onSplitVertical(PWSH_SHELL), noRepeat: true },
   { mods: "ctrl+shift", keys: ["w"], run: (h) => h.onClosePane(), noRepeat: true },
   { mods: "ctrl+shift", keys: ["z"], run: (h) => h.onToggleZoom(), noRepeat: true },
   { mods: "ctrl+shift", codes: ["Minus"], run: (h) => h.onFontSizeDown() },

@@ -4,14 +4,13 @@ import { load } from "@tauri-apps/plugin-store";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { destroyTerminal, destroyOrphanTerminals } from "../services/terminalRegistry";
 import { paneStateStore } from "../services/PaneStateStore";
-import { collectPaneIds, collectPanes, findPane } from "../services/paneInfo";
+import { collectPaneIds, collectPanes, evenRatios, findPane } from "../services/paneInfo";
+import { DEFAULT_SHELL } from "../shells";
 
 const STORE_PATH = "elecxterm-settings.json";
 const SAVE_DEBOUNCE_MS = 500;
 
 export const MAX_PANES = 15;
-export const DEFAULT_SHELL = "cmd.exe";
-export const PWSH_SHELL = "pwsh.exe";
 export const DEFAULT_FONT_FAMILY = '"Cascadia Mono", "JetBrains Mono", "Noto Sans JP", "BIZ UDGothic", "Meiryo", "Yu Gothic", Consolas, monospace';
 export const DEFAULT_FONT_SIZE = 14;
 export const FONT_SIZE_MIN = 8;
@@ -25,6 +24,10 @@ export const DEFAULT_PREFERENCES: Preferences = {
   colorScheme: "elecxterm",
   windowMaterial: "solid",
   notifyAfterSeconds: 10,
+  defaultShell: DEFAULT_SHELL,
+  copyOnSelect: true,
+  warnMultilinePaste: true,
+  scrollback: 10000,
 };
 
 /** 保存されていた設定を検証し、壊れた項目は既定値に戻す */
@@ -44,6 +47,13 @@ function sanitizePreferences(raw: unknown): Preferences {
       typeof r.notifyAfterSeconds === "number" && r.notifyAfterSeconds >= 0 && r.notifyAfterSeconds <= 3600
         ? r.notifyAfterSeconds
         : d.notifyAfterSeconds,
+    defaultShell: typeof r.defaultShell === "string" && r.defaultShell.trim() ? r.defaultShell.trim() : d.defaultShell,
+    copyOnSelect: typeof r.copyOnSelect === "boolean" ? r.copyOnSelect : d.copyOnSelect,
+    warnMultilinePaste: typeof r.warnMultilinePaste === "boolean" ? r.warnMultilinePaste : d.warnMultilinePaste,
+    scrollback:
+      typeof r.scrollback === "number" && r.scrollback >= 0 && r.scrollback <= 100_000
+        ? Math.round(r.scrollback)
+        : d.scrollback,
   };
 }
 
@@ -73,7 +83,7 @@ function createPane(cwd?: string, shell?: string): PaneNode {
 
 function createTab(name: string, cwd?: string, shell?: string): Tab {
   const layout = createPane(cwd, shell);
-  return { id: generateId("tab"), name, layout, activePaneId: layout.id, defaultCwd: cwd };
+  return { id: generateId("tab"), name, layout, activePaneId: layout.id };
 }
 
 /** `Tab 1` のように既存と重複しない名前を作る */
@@ -215,7 +225,6 @@ function sanitizeTabs(raw: unknown): Tab[] {
         typeof candidate.activePaneId === "string" && paneIds.includes(candidate.activePaneId)
           ? candidate.activePaneId
           : paneIds[0],
-      defaultCwd: typeof candidate.defaultCwd === "string" ? candidate.defaultCwd : undefined,
       // ズームは復元しない。非表示のペインはマウントされず、シェルが起動しないため
       zoomed: false,
       color: TAB_COLORS.includes(candidate.color as TabColor) ? candidate.color : undefined,
@@ -281,14 +290,15 @@ function updateRatioInTree(node: LayoutNode, path: number[], ratios: number[]): 
 
 function equalizeTree(node: LayoutNode): LayoutNode {
   if (node.type === "pane") return node;
-  const n = node.children.length;
-  return { ...node, ratio: Array<number>(n).fill(1 / n), children: node.children.map(equalizeTree) };
+  return { ...node, ratio: evenRatios(node), children: node.children.map(equalizeTree) };
 }
 
 // ---------------------------------------------------------------------------
 
 export interface UseLayoutOptions {
   onNotification?: (msg: string) => void;
+  /** ウィンドウを閉じてよいか。false を返すと閉じるのを取り消す */
+  canCloseWindow?: () => boolean;
 }
 
 /** レイアウトとタブの操作フック */
@@ -311,6 +321,8 @@ export function useLayout(options?: UseLayoutOptions) {
   const activeTabIdRef = useRef<string>(activeTabId);
   const notifyRef = useRef(options?.onNotification);
   notifyRef.current = options?.onNotification;
+  const canCloseRef = useRef(options?.canCloseWindow);
+  canCloseRef.current = options?.canCloseWindow;
   const settingsRef = useRef({ appDefaultCwd, fontFamily, fontSize, showPaneHeaders, preferences });
   settingsRef.current = { appDefaultCwd, fontFamily, fontSize, showPaneHeaders, preferences };
 
@@ -390,7 +402,8 @@ export function useLayout(options?: UseLayoutOptions) {
         tabsRef.current.map((tab) => ({ ...tab, layout: withLiveCwd(tab.layout) }))
       );
       await store.set("activeTabId", activeTabIdRef.current);
-      await store.set("appDefaultCwd", settings.appDefaultCwd);
+      // undefined を渡すと IPC がエラーになり、以降の項目が保存されない
+      await store.set("appDefaultCwd", settings.appDefaultCwd ?? null);
       await store.set("fontFamily", settings.fontFamily);
       await store.set("fontSize", settings.fontSize);
       await store.set("showPaneHeaders", settings.showPaneHeaders);
@@ -416,6 +429,8 @@ export function useLayout(options?: UseLayoutOptions) {
     async function loadSession() {
       let restored: Tab[] = [];
       let restoredActiveId = "";
+      let startCwd: string | undefined;
+      let startShell = DEFAULT_SHELL;
 
       try {
         const store = await load(STORE_PATH);
@@ -451,20 +466,25 @@ export function useLayout(options?: UseLayoutOptions) {
         }
 
         if (cancelled) return;
-        if (typeof savedAppDefaultCwd === "string" && savedAppDefaultCwd) setAppDefaultCwd(savedAppDefaultCwd);
+        if (typeof savedAppDefaultCwd === "string" && savedAppDefaultCwd) {
+          startCwd = savedAppDefaultCwd;
+          setAppDefaultCwd(savedAppDefaultCwd);
+        }
         if (typeof savedFontFamily === "string" && savedFontFamily.trim()) setFontFamily(savedFontFamily);
         if (typeof savedFontSize === "number" && Number.isFinite(savedFontSize)) {
           setFontSize(Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(savedFontSize))));
         }
         if (typeof savedHeaders === "boolean") setShowPaneHeaders(savedHeaders);
-        setPreferences(sanitizePreferences(savedPreferences));
+        const prefs = sanitizePreferences(savedPreferences);
+        startShell = prefs.defaultShell;
+        setPreferences(prefs);
       } catch (e) {
         console.error("Failed to load session:", e);
       }
 
       if (cancelled) return;
 
-      if (restored.length === 0) restored = [createTab("Tab 1")];
+      if (restored.length === 0) restored = [createTab("Tab 1", startCwd, startShell)];
       commitTabs(() => restored);
       setActiveTabId(restoredActiveId || restored[0].id);
       setIsLoaded(true);
@@ -502,7 +522,11 @@ export function useLayout(options?: UseLayoutOptions) {
     let unlisten: (() => void) | undefined;
     let disposed = false;
     getCurrentWindow()
-      .onCloseRequested(async () => {
+      .onCloseRequested(async (event) => {
+        if (canCloseRef.current && !canCloseRef.current()) {
+          event.preventDefault();
+          return;
+        }
         await saveNow();
       })
       .then((fn) => {
@@ -531,11 +555,12 @@ export function useLayout(options?: UseLayoutOptions) {
 
   // ---- タブ操作 -------------------------------------------------------------
 
-  /** 新しいタブを作成 */
+  /** 新しいタブを作成（シェルを省くと既定のシェル） */
   const addTab = useCallback(
-    (shell?: string, cwd?: string) => {
+    (shell?: string) => {
       if (!hasRoomForPane()) return;
-      const newTab = createTab(uniqueTabName(tabsRef.current), cwd ?? settingsRef.current.appDefaultCwd, shell);
+      const { appDefaultCwd, preferences } = settingsRef.current;
+      const newTab = createTab(uniqueTabName(tabsRef.current), appDefaultCwd, shell ?? preferences.defaultShell);
       commitTabs((prev) => [...prev, newTab]);
       setActiveTabId(newTab.id);
     },
@@ -555,7 +580,8 @@ export function useLayout(options?: UseLayoutOptions) {
 
       // 全てのタブが閉じられた場合、新しいタブを作成してアクティブにする
       if (remaining.length === 0) {
-        const newTab = createTab("Tab 1", settingsRef.current.appDefaultCwd);
+        const { appDefaultCwd, preferences } = settingsRef.current;
+        const newTab = createTab("Tab 1", appDefaultCwd, preferences.defaultShell);
         commitTabs(() => [newTab]);
         setActiveTabId(newTab.id);
         return;
@@ -622,24 +648,17 @@ export function useLayout(options?: UseLayoutOptions) {
     (next: Tab[]) => {
       commitTabs((prev) => {
         if (next.length !== prev.length) return prev;
-        const prevIds = new Set(prev.map((t) => t.id));
-        return next.every((t) => prevIds.has(t.id)) ? next : prev;
+        // ドラッグ中に中身が変わっていることがあるので、渡された順番だけを使う
+        const byId = new Map(prev.map((t) => [t.id, t]));
+        const ordered = next.map((t) => byId.get(t.id)).filter((t): t is Tab => !!t);
+        return ordered.length === prev.length ? ordered : prev;
       });
     },
     [commitTabs]
   );
 
-  /** タブの次回の開始ディレクトリを変更（既存のペインは変えない） */
-  const updateTabCwd = useCallback(
-    (id: string, newCwd: string) => {
-      const cwd = newCwd.trim();
-      if (!cwd) return;
-      updateTab(id, (t) => ({ ...t, defaultCwd: cwd }));
-      // アプリ全体の規定値としても保持する
-      setAppDefaultCwd(cwd);
-    },
-    [updateTab]
-  );
+  /** 新しいタブを開くディレクトリを変更（空ならホームディレクトリ） */
+  const updateAppDefaultCwd = useCallback((cwd: string) => setAppDefaultCwd(cwd.trim() || undefined), []);
 
   // ---- ペイン操作 -----------------------------------------------------------
 
@@ -656,7 +675,7 @@ export function useLayout(options?: UseLayoutOptions) {
 
   /**
    * ペインを分割する。新しいペインは分割元の「今いるディレクトリ」で開く
-   * （シェル統合で追跡した cwd → タブの開始ディレクトリ → 分割元の起動ディレクトリ）。
+   * （シェル統合で追跡した cwd → 分割元の起動ディレクトリ）。
    * 作成したペイン ID を返す（上限到達時は空文字）。
    */
   const splitPane = useCallback(
@@ -668,7 +687,7 @@ export function useLayout(options?: UseLayoutOptions) {
         type: "pane",
         id: generateId("pane"),
         shell: newPaneOptions?.shell ?? source.shell ?? DEFAULT_SHELL,
-        cwd: newPaneOptions?.cwd ?? paneStateStore.getPaneState(paneId).cwd ?? tab.defaultCwd ?? source.cwd,
+        cwd: newPaneOptions?.cwd ?? liveCwd(source),
       };
       updateTab(tab.id, (t) => ({
         ...t,
@@ -740,7 +759,6 @@ export function useLayout(options?: UseLayoutOptions) {
         name: uniqueTabName(tabsRef.current),
         layout: pane,
         activePaneId: pane.id,
-        defaultCwd: liveCwd(pane),
       };
       commitTabs((prev) => [...prev, newTab]);
       setActiveTabId(newTab.id);
@@ -827,8 +845,9 @@ export function useLayout(options?: UseLayoutOptions) {
     goToTab,
     renameTab,
     reorderTabs,
-    updateTabCwd,
+    updateAppDefaultCwd,
     appDefaultCwd,
+    saveNow,
     fontFamily,
     updateFontFamily,
     fontSize,

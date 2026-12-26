@@ -21,7 +21,6 @@
 
   --color-border-dim: var(--border-dim);
   --color-border-strong: var(--border-strong);
-  --color-border-error: var(--danger);
 
   --color-accent: var(--accent);
   --color-accent-dim: var(--accent-dim);
@@ -230,8 +229,7 @@ textarea {
 
 /* Force xterm.js to be transparent so we see our backgrounds */
 .xterm-viewport,
-.xterm-screen,
-.xterm-main-slot {
+.xterm-screen {
   background-color: transparent !important;
 }
 

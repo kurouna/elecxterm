@@ -1,16 +1,17 @@
 import { Fragment, useState, useEffect, useRef, useMemo } from "react";
 import { CornerDownLeft, Search } from "lucide-react";
 import { CommandItem } from "../types";
+import { GOTO_CATEGORY, GotoSource, useGotoCommands } from "../hooks/useGotoCommands";
 import { Kbd, Overlay, PANEL_CLASS } from "./ui";
 
 interface CommandPaletteProps {
   isOpen: boolean;
   onClose: () => void;
   commands: CommandItem[];
+  /** ペイン・タブへのジャンプ項目の材料 */
+  goto: GotoSource;
 }
 
-/** 検索語があるときだけ出すカテゴリ（ペイン・タブへのジャンプは件数が多く常時は邪魔） */
-export const GOTO_CATEGORY = "Go to";
 const RECENT_KEY = "elecxterm-palette-recent";
 const RECENT_LIMIT = 5;
 
@@ -82,18 +83,22 @@ function Highlight({ text, positions }: { text: string; positions: number[] }) {
   );
 }
 
-export function CommandPalette({ isOpen, onClose, commands }: CommandPaletteProps) {
+export function CommandPalette({ isOpen, ...rest }: CommandPaletteProps) {
+  return (
+    <Overlay open={isOpen} onClose={rest.onClose} label="Command palette" width={620}>
+      <PaletteBody {...rest} />
+    </Overlay>
+  );
+}
+
+/** 開いている間だけ描く（検索語は毎回空から始まり、閉じている間はペインの状態を購読しない） */
+function PaletteBody({ onClose, commands: baseCommands, goto }: Omit<CommandPaletteProps, "isOpen">) {
+  const gotoCommands = useGotoCommands(goto);
+  const commands = useMemo(() => [...baseCommands, ...gotoCommands], [baseCommands, gotoCommands]);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [recent, setRecent] = useState<string[]>([]);
+  const [recent] = useState(loadRecent);
   const listRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setQuery("");
-    setSelectedIndex(0);
-    setRecent(loadRecent());
-  }, [isOpen]);
 
   /** 表示するグループ（見出し + 項目）。検索中はスコア順の 1 グループ */
   const groups = useMemo((): { title: string; matches: Match[] }[] => {
@@ -150,7 +155,8 @@ export function CommandPalette({ isOpen, onClose, commands }: CommandPaletteProp
   }, [selectedIndex]);
 
   const run = (cmd: CommandItem) => {
-    saveRecent(cmd.id);
+    // ジャンプ項目は「最近使ったもの」に出ないので、枠を使わせない
+    if (cmd.category !== GOTO_CATEGORY) saveRecent(cmd.id);
     onClose();
     // パレットを閉じてから実行する（プロンプトを開くコマンドなどがフォーカスを奪えるように）
     requestAnimationFrame(() => cmd.action());
@@ -176,99 +182,94 @@ export function CommandPalette({ isOpen, onClose, commands }: CommandPaletteProp
       e.preventDefault();
       const match = flat[selectedIndex];
       if (match) run(match.cmd);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
     }
   };
 
   let flatIndex = -1;
 
   return (
-    <Overlay open={isOpen} onClose={onClose} label="Command palette" width={620}>
-      <div className={PANEL_CLASS}>
-        <div className="flex items-center gap-2.5 border-b border-border-dim px-4 py-3">
-          <Search size={16} className="text-accent" strokeWidth={2.4} />
-          <input
-            autoFocus
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder="Type a command, or a pane / tab to jump to…"
-            aria-label="Search commands"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls="command-palette-list"
-            aria-activedescendant={flat[selectedIndex] ? `cmd-${flat[selectedIndex].cmd.id}` : undefined}
-            spellCheck={false}
-            className="flex-1 bg-transparent text-[14px] text-tx-primary outline-none placeholder:text-tx-muted"
-          />
-          <Kbd keys="Esc" className="opacity-70" />
-        </div>
-
-        <div ref={listRef} id="command-palette-list" role="listbox" className="no-scrollbar max-h-[min(440px,60vh)] overflow-y-auto p-1.5">
-          {flat.length === 0 ? (
-            <div className="py-10 text-center text-[12.5px] text-tx-muted">No matching commands</div>
-          ) : (
-            groups.map(
-              (group) =>
-                group.matches.length > 0 && (
-                  <div key={group.title} className="mb-1">
-                    <div className="px-2.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wider text-tx-muted">
-                      {group.title}
-                    </div>
-                    {group.matches.map(({ cmd, positions }) => {
-                      flatIndex += 1;
-                      const index = flatIndex;
-                      const isActive = index === selectedIndex;
-                      return (
-                        <div
-                          key={`${group.title}-${cmd.id}`}
-                          id={isActive ? `cmd-${cmd.id}` : undefined}
-                          data-index={index}
-                          role="option"
-                          aria-selected={isActive}
-                          className={`flex h-9 items-center gap-3 rounded-md px-2.5 ${
-                            isActive ? "bg-accent-dim text-tx-primary" : "text-tx-secondary"
-                          }`}
-                          onMouseMove={() => selectedIndex !== index && setSelectedIndex(index)}
-                          onClick={() => run(cmd)}
-                        >
-                          <span className={`h-4 w-[3px] shrink-0 rounded-full ${isActive ? "bg-accent" : "bg-transparent"}`} />
-                          <span className="min-w-0 flex-1 truncate text-[13px]">
-                            <Highlight text={cmd.label} positions={positions} />
-                            {cmd.description && (
-                              <span className="ml-2 text-[11.5px] text-tx-muted">{cmd.description}</span>
-                            )}
-                          </span>
-                          {query && cmd.category && (
-                            <span className="shrink-0 text-[10.5px] text-tx-muted">{cmd.category}</span>
-                          )}
-                          {cmd.shortcut && <Kbd keys={cmd.shortcut} className="shrink-0" />}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )
-            )
-          )}
-        </div>
-
-        <div className="flex items-center gap-4 border-t border-border-dim bg-bg-surface/50 px-4 py-2 text-[11px] text-tx-muted">
-          <span className="flex items-center gap-1.5">
-            <Kbd keys="↑" />
-            <Kbd keys="↓" /> Move
-          </span>
-          <span className="flex items-center gap-1.5">
-            <kbd className="kbd">
-              <CornerDownLeft size={10} />
-            </kbd>
-            Run
-          </span>
-          <span className="ml-auto">Tip: type a directory or command name to jump to that pane</span>
-        </div>
+    <div className={PANEL_CLASS}>
+      <div className="flex items-center gap-2.5 border-b border-border-dim px-4 py-3">
+        <Search size={16} className="text-accent" strokeWidth={2.4} />
+        <input
+          autoFocus
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Type a command, or a pane / tab to jump to…"
+          aria-label="Search commands"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="command-palette-list"
+          aria-activedescendant={flat[selectedIndex] ? `cmd-${flat[selectedIndex].cmd.id}` : undefined}
+          spellCheck={false}
+          className="flex-1 bg-transparent text-[14px] text-tx-primary outline-none placeholder:text-tx-muted"
+        />
+        <Kbd keys="Esc" className="opacity-70" />
       </div>
-    </Overlay>
+
+      <div ref={listRef} id="command-palette-list" role="listbox" className="no-scrollbar max-h-[min(440px,60vh)] overflow-y-auto p-1.5">
+        {flat.length === 0 ? (
+          <div className="py-10 text-center text-[12.5px] text-tx-muted">No matching commands</div>
+        ) : (
+          groups.map(
+            (group) =>
+              group.matches.length > 0 && (
+                <div key={group.title} className="mb-1">
+                  <div className="px-2.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wider text-tx-muted">
+                    {group.title}
+                  </div>
+                  {group.matches.map(({ cmd, positions }) => {
+                    flatIndex += 1;
+                    const index = flatIndex;
+                    const isActive = index === selectedIndex;
+                    return (
+                      <div
+                        key={`${group.title}-${cmd.id}`}
+                        id={isActive ? `cmd-${cmd.id}` : undefined}
+                        data-index={index}
+                        role="option"
+                        aria-selected={isActive}
+                        className={`flex h-9 items-center gap-3 rounded-md px-2.5 ${
+                          isActive ? "bg-accent-dim text-tx-primary" : "text-tx-secondary"
+                        }`}
+                        onMouseMove={() => selectedIndex !== index && setSelectedIndex(index)}
+                        onClick={() => run(cmd)}
+                      >
+                        <span className={`h-4 w-[3px] shrink-0 rounded-full ${isActive ? "bg-accent" : "bg-transparent"}`} />
+                        <span className="min-w-0 flex-1 truncate text-[13px]">
+                          <Highlight text={cmd.label} positions={positions} />
+                          {cmd.description && (
+                            <span className="ml-2 text-[11.5px] text-tx-muted">{cmd.description}</span>
+                          )}
+                        </span>
+                        {query && cmd.category && (
+                          <span className="shrink-0 text-[10.5px] text-tx-muted">{cmd.category}</span>
+                        )}
+                        {cmd.shortcut && <Kbd keys={cmd.shortcut} className="shrink-0" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+          )
+        )}
+      </div>
+
+      <div className="flex items-center gap-4 border-t border-border-dim bg-bg-surface/50 px-4 py-2 text-[11px] text-tx-muted">
+        <span className="flex items-center gap-1.5">
+          <Kbd keys="↑" />
+          <Kbd keys="↓" /> Move
+        </span>
+        <span className="flex items-center gap-1.5">
+          <kbd className="kbd">
+            <CornerDownLeft size={10} />
+          </kbd>
+          Run
+        </span>
+        <span className="ml-auto">Tip: type a directory or command name to jump to that pane</span>
+      </div>
+    </div>
   );
 }

@@ -1,6 +1,6 @@
-import { forwardRef, ReactNode } from "react";
+import { forwardRef, ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import type { ButtonHTMLAttributes } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useIsPresent } from "framer-motion";
 import { PaneStatus } from "../types";
 import { shellKind, shellLabel } from "../services/paneInfo";
 
@@ -94,21 +94,11 @@ export function ShellBadge({ shell, className = "" }: { shell?: string; classNam
   );
 }
 
-/**
- * モーダルオーバーレイ（背景の減光 + 中身）。クリックで閉じる背景を持つ。
- * 開閉アニメーションを揃えるため、パレット・プロンプト・ヘルプで共有する。
- */
-export function Overlay({
-  open,
-  onClose,
-  children,
-  align = "top",
-  label,
-  width,
-  zIndex = 1000,
-}: {
+interface OverlayProps {
   open: boolean;
   onClose: () => void;
+  /** ボタンや入力欄の外で Enter を押したとき */
+  onEnter?: () => void;
   children: ReactNode;
   align?: "top" | "center";
   label: string;
@@ -119,42 +109,110 @@ export function Overlay({
   width: number;
   /** 他のオーバーレイ（概要表示など）の上に重ねたいときに上げる */
   zIndex?: number;
-}) {
+}
+
+/**
+ * モーダルオーバーレイ（背景の減光 + 中身）。背景のクリックと Esc で閉じ、Tab の移動は中に留める。
+ * 開閉の動きとキー操作を揃えるため、パレット・設定・確認などで共有する。
+ */
+export function Overlay({ open, ...rest }: OverlayProps) {
+  return <AnimatePresence>{open && <OverlaySurface key="overlay" {...rest} />}</AnimatePresence>;
+}
+
+/** 開いているオーバーレイ（後ろほど手前）。キーは一番手前のものだけが受ける */
+const openOverlays: HTMLElement[] = [];
+
+const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]';
+
+function OverlaySurface({
+  onClose,
+  onEnter,
+  children,
+  align = "top",
+  label,
+  width,
+  zIndex = 1000,
+}: Omit<OverlayProps, "open">) {
+  const ref = useRef<HTMLDivElement>(null);
+  // 閉じるアニメーション中はキー操作を受け付けない
+  const isPresent = useIsPresent();
+
+  // 中の autoFocus が効いていなければ、ダイアログ自身にフォーカスを移す（端末に残すとキーが漏れる）
+  useLayoutEffect(() => {
+    if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
+  }, []);
+
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!isPresent || !dialog) return;
+    openOverlays.push(dialog);
+    return () => {
+      openOverlays.splice(openOverlays.indexOf(dialog), 1);
+      // 上に重なっていたものが閉じたら、下のダイアログへ入力先を戻す
+      // （StrictMode の付け直しでは手前が変わらないので、落ち着いてから判断する）
+      queueMicrotask(() => {
+        const top = openOverlays[openOverlays.length - 1];
+        if (top && !top.contains(document.activeElement)) top.focus();
+      });
+    };
+  }, [isPresent]);
+
+  useEffect(() => {
+    if (!isPresent) return;
+    // 中の部品が先に処理したキー（パレットの Tab など）を尊重するため、バブリングの最後で受ける
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      const dialog = ref.current;
+      if (!dialog || openOverlays[openOverlays.length - 1] !== dialog) return;
+      const active = document.activeElement;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === "Enter") {
+        // 押しっぱなしの Enter で、開いた直後のダイアログが確定されないようにする
+        if (e.repeat) e.preventDefault();
+        else if (onEnter && !active?.matches("button, input, a")) onEnter();
+      } else if (e.key === "Tab") {
+        const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
+        const index = items.indexOf(active as HTMLElement);
+        const leaving = e.shiftKey ? index <= 0 : index === -1 || index === items.length - 1;
+        if (!leaving) return;
+        e.preventDefault();
+        (items[e.shiftKey ? items.length - 1 : 0] ?? dialog).focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isPresent, onClose, onEnter]);
+
   return (
-    <AnimatePresence>
-      {open && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={label}
-          style={{ zIndex }}
-          className={`fixed inset-0 flex justify-center px-4 ${
-            align === "top" ? "items-start pt-[10vh]" : "items-center"
-          }`}
-        >
-          <motion.div
-            className="absolute inset-0 bg-scrim backdrop-blur-[2px]"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.12 }}
-            onMouseDown={onClose}
-          />
-          <motion.div
-            className="relative w-full"
-            style={{ maxWidth: width }}
-            initial={false}
-            exit={CRT_EXIT}
-          >
-            {/* 開くときは CRT の電源オン（styles/crt.css）、閉じるときは横線に潰れて消える。
-                どちらもパネルの大きさの要素に掛け、画面全体には広げない */}
-            <div className="crt-on rounded-xl" style={{ "--crt-duration": "420ms" } as React.CSSProperties}>
-              {children}
-            </div>
-          </motion.div>
+    <div
+      ref={ref}
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      tabIndex={-1}
+      style={{ zIndex }}
+      className={`fixed inset-0 flex justify-center px-4 outline-none ${
+        align === "top" ? "items-start pt-[10vh]" : "items-center"
+      }`}
+    >
+      <motion.div
+        className="absolute inset-0 bg-scrim backdrop-blur-[2px]"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.12 }}
+        onMouseDown={onClose}
+      />
+      <motion.div className="relative w-full" style={{ maxWidth: width }} initial={false} exit={CRT_EXIT}>
+        {/* 開くときは CRT の電源オン（styles/crt.css）、閉じるときは横線に潰れて消える。
+            どちらもパネルの大きさの要素に掛け、画面全体には広げない */}
+        <div className="crt-on rounded-xl" style={{ "--crt-duration": "420ms" } as React.CSSProperties}>
+          {children}
         </div>
-      )}
-    </AnimatePresence>
+      </motion.div>
+    </div>
   );
 }
 

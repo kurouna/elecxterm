@@ -16,7 +16,7 @@ paths:
 
 - The layout is a binary tree: a `LayoutNode` is either a `PaneNode` (leaf) or a `SplitNode` (branch with
   a `horizontal`/`vertical` direction and a ratio array).
-- A `Tab` holds a `LayoutNode` tree, the active pane id and a start cwd, plus `renamed` (false = the
+- A `Tab` holds a `LayoutNode` tree and the active pane id, plus `renamed` (false = the
   title follows the active pane) and `zoomed` (not restored on load).
 - `services/paneInfo.ts` has the pure helpers for walking the tree and deriving display titles and
   paths — reuse them instead of re-implementing traversal.
@@ -28,7 +28,8 @@ look up the tab containing the pane. Terminal prefs live in `Preferences` in `ty
 persisted here.
 
 Persistence goes to `elecxterm-settings.json` via the Tauri store plugin: 500 ms debounce, re-saved on a
-shell `cd`, flushed in `onCloseRequested` (which needs `core:window:allow-destroy`). The saved pane
+shell `cd`, flushed in `onCloseRequested` (which needs `core:window:allow-destroy`; `canCloseWindow` can veto it when
+commands are running). Never pass `undefined` to `store.set` — the IPC rejects it and the rest is lost. The saved pane
 `cwd` is the live tracked cwd.
 
 `MAX_PANES` is a hard limit of **15 panes across all tabs** — it also keeps WebGL contexts under

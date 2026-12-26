@@ -25,6 +25,9 @@ interface FakeShell {
   lastExit: number;
   /** Channel に送った数（次の番号） */
   sent: number;
+  /** 送ったバイト数と、フロントが処理し終えたと知らせてきたバイト数（流量制御） */
+  bytes: number;
+  acked: number;
 }
 
 const shells = new Map<string, FakeShell>();
@@ -44,6 +47,7 @@ function deliver(sh: FakeShell, message: ArrayBuffer) {
   const internals = (window as unknown as {
     __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void };
   }).__TAURI_INTERNALS__;
+  sh.bytes += message.byteLength;
   internals.runCallback(sh.channel.id, { index: sh.sent++, message });
 }
 
@@ -205,9 +209,14 @@ function onInput(sh: FakeShell, raw: string) {
 }
 
 /** e2e テスト（e2e/*.spec.ts）から PTY の生成・破棄を検証するための記録 */
-const ipcLog: { cmd: string; id?: string; shell?: string }[] = [];
+const ipcLog: { cmd: string; id?: string; shell?: string; size?: string }[] = [];
 /** PTY へ書き込まれた入力（win32-input-mode の列もそのまま） */
 const inputLog: { id: string; data: string }[] = [];
+/** ウィンドウを閉じる・URL を開くといった、アプリの外への操作 */
+const appLog: { cmd: string; url?: string }[] = [];
+
+/** 本物のシェルの起動には時間が掛かる。その間にペインの大きさが変わることもある */
+const started = (shell: string) => new Promise<string>((resolve) => setTimeout(() => resolve(shell), 50));
 
 export function installTauriMock() {
   (window as unknown as { __ELECXTERM_MOCK__: unknown }).__ELECXTERM_MOCK__ = {
@@ -216,6 +225,13 @@ export function installTauriMock() {
     /** PTY に関わる IPC 呼び出しの履歴 */
     log: ipcLog,
     inputs: inputLog,
+    appLog,
+    /** シェルの出力として任意の文字列を流す */
+    raw: (id: string, text: string) => send(shells.get(id)!, text),
+    /** PTY が送ったバイト数と、処理済みと知らされたバイト数 */
+    flow: (id: string) => ({ bytes: shells.get(id)!.bytes, acked: shells.get(id)!.acked }),
+    /** Tauri のイベント（ファイルのドロップなど）を起こす */
+    emit,
   };
   mockWindows("main");
   mockIPC(
@@ -223,7 +239,7 @@ export function installTauriMock() {
       const args = (rawArgs ?? {}) as Record<string, any>;
       switch (cmd) {
         case "create_pty": {
-          const { id, cwd, shell } = args.options;
+          const { id, cwd, shell, rows, cols } = args.options;
           const sh: FakeShell = {
             id,
             shell: shell ?? "cmd.exe",
@@ -233,15 +249,17 @@ export function installTauriMock() {
             timer: null,
             lastExit: 0,
             sent: 0,
+            bytes: 0,
+            acked: 0,
           };
           shells.set(id, sh);
-          ipcLog.push({ cmd, id, shell: sh.shell });
+          ipcLog.push({ cmd, id, shell: sh.shell, size: `${cols}x${rows}` });
           // デモシナリオ（src/dev/demo.ts）では、ペインごとの台本を流す
           const script = DEMO?.scripts[id];
           if (script) {
             setTimeout(() => send(sh, script.initial), 40);
             script.later?.forEach(({ delay, text }) => setTimeout(() => send(sh, text), delay));
-            return sh.shell;
+            return started(sh.shell);
           }
           setTimeout(() => {
             // ConPTY は起動時に win32-input-mode を求める
@@ -254,7 +272,7 @@ export function installTauriMock() {
             );
             prompt(sh);
           }, 60);
-          return sh.shell;
+          return started(sh.shell);
         }
         case "write_pty": {
           const sh = shells.get(args.id);
@@ -269,8 +287,18 @@ export function installTauriMock() {
           shells.delete(args.id);
           return null;
         }
-        case "resize_pty":
+        case "resize_pty": {
+          const { id, rows, cols } = args.options;
+          ipcLog.push({ cmd, id, size: `${cols}x${rows}` });
           return null;
+        }
+        case "ack_pty": {
+          const sh = shells.get(args.id);
+          if (sh) sh.acked += args.bytes;
+          return null;
+        }
+        case "get_windows_build":
+          return 26200;
         case "get_default_cwd":
           return HOME;
         case "plugin:store|load":
@@ -278,10 +306,20 @@ export function installTauriMock() {
         case "plugin:store|get":
           return [store.get(args.key) ?? null, store.has(args.key)];
         case "plugin:store|set":
+          // 本物の Tauri は、undefined の引数（JSON で消える）をエラーにする
+          if (args.value === undefined) {
+            throw new Error("invalid args `value` for command `set`: command set missing required key value");
+          }
           store.set(args.key, args.value);
           return null;
         case "plugin:store|save":
           localStorage.setItem("elecxterm-mock-store", JSON.stringify(Object.fromEntries(store)));
+          return null;
+        case "plugin:window|close":
+          void emit("tauri://close-requested");
+          return null;
+        case "plugin:window|destroy":
+          appLog.push({ cmd });
           return null;
         case "plugin:window|is_maximized":
           return false;
@@ -300,6 +338,7 @@ export function installTauriMock() {
           console.info("[mock] request_user_attention", args.value);
           return null;
         case "plugin:opener|open_url":
+          appLog.push({ cmd, url: args.url });
           window.open(args.url, "_blank");
           return null;
         default:

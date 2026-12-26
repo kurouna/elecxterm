@@ -9,6 +9,7 @@ import { useAllPaneStates } from "../hooks/usePaneState";
 import { collectPaneIds, tabTitle } from "../services/paneInfo";
 import { PaneVolatileState } from "../services/PaneStateStore";
 import { KEYS } from "../keymap";
+import { DEFAULT_SHELL, shellChoices } from "../shells";
 import { CRT_EXIT, IconButton, Kbd, LINE_OFF, LINE_ON, TAB_EXIT } from "./ui";
 
 interface TabBarProps {
@@ -21,6 +22,11 @@ interface TabBarProps {
   onTabRename: (id: string, newName: string) => void;
   onTabReorder: (tabs: Tab[]) => void;
   onTabAdd: (shell?: string) => void;
+  defaultShell: string;
+  /** メニューを開閉したとき（開いている間は端末へフォーカスを移さない） */
+  onMenuOpenChange: (open: boolean) => void;
+  /** 入力先を端末へ戻してよくなったとき */
+  onReturnFocus: () => void;
   /** 閉じる演出中のタブ（上端のラインを先に消す） */
   closingTabIds: ReadonlySet<string>;
 }
@@ -59,6 +65,9 @@ export function TabBar({
   onTabRename,
   onTabReorder,
   onTabAdd,
+  defaultShell,
+  onMenuOpenChange,
+  onReturnFocus,
 }: TabBarProps) {
   const states = useAllPaneStates();
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -116,6 +125,7 @@ export function TabBar({
     if (tab && !cancelRenameRef.current && name) onTabRename(tab.id, unchanged ? "" : tempName);
     cancelRenameRef.current = false;
     setRenameId(null);
+    onReturnFocus();
   };
 
   // アクティブタブを常に見える位置へ
@@ -135,18 +145,31 @@ export function TabBar({
     if (x !== menu.x || y !== menu.y) setMenu({ ...menu, x: Math.max(8, x), y: Math.max(8, y) });
   }, [menu]);
 
-  // Esc でメニューを閉じる
+  // メニューのキー操作: 開いたら先頭の項目を選び、矢印で移動、Enter で実行、Esc / Tab で閉じる
+  const menuOpen = menu !== null;
   useEffect(() => {
-    if (!menu) return;
+    if (!menuOpen) return;
+    onMenuOpenChange(true);
+    const items = () => [...(menuRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
+    items()[0]?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setMenu(null);
-      }
+      const list = items();
+      const index = list.indexOf(document.activeElement as HTMLElement);
+      if (e.key === "Escape" || e.key === "Tab") setMenu(null);
+      else if (e.key === "ArrowDown" || e.key === "ArrowRight") list[(index + 1) % list.length]?.focus();
+      else if (e.key === "ArrowUp" || e.key === "ArrowLeft") list[(Math.max(index, 0) - 1 + list.length) % list.length]?.focus();
+      else if (e.key === "Home") list[0]?.focus();
+      else if (e.key === "End") list[list.length - 1]?.focus();
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [menu]);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      onMenuOpenChange(false);
+    };
+  }, [menuOpen, onMenuOpenChange]);
 
   const handleWheel = (e: React.WheelEvent) => {
     if (scrollRef.current) scrollRef.current.scrollLeft += e.deltaY + e.deltaX;
@@ -218,6 +241,12 @@ export function TabBar({
                 }}
                 onAnimationEnd={powerOnDone(tab.id)}
                 onDoubleClick={() => startRename(tab, states)}
+                onKeyDown={(e: React.KeyboardEvent) => {
+                  if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+                  e.preventDefault();
+                  onTabSelect(tab.id);
+                  onReturnFocus();
+                }}
                 onContextMenu={(e: React.MouseEvent) => {
                   e.preventDefault();
                   setMenu({ x: e.clientX, y: e.clientY, tabId: tab.id, kind: "tab" });
@@ -360,13 +389,18 @@ export function TabBar({
                 initial={false}
                 exit={CRT_EXIT}
                 style={{ top: menu.y, left: menu.x, "--crt-duration": "260ms" } as React.CSSProperties}
-                className="crt-on titlebar-no-drag fixed z-[901] w-60 overflow-hidden rounded-lg border border-border-strong bg-bg-glass p-1 shadow-[var(--shadow-lg)] backdrop-blur-2xl"
+                className="crt-on titlebar-no-drag fixed z-[901] w-72 overflow-hidden rounded-lg border border-border-strong bg-bg-glass p-1 shadow-[var(--shadow-lg)] backdrop-blur-2xl"
               >
                 {menu.kind === "new" ? (
-                  <>
-                    <MenuItem icon={<Terminal size={13} />} label="Command Prompt" hint={KEYS.newTab} onClick={() => { onTabAdd("cmd.exe"); setMenu(null); }} />
-                    <MenuItem icon={<Terminal size={13} className="text-info" />} label="PowerShell" onClick={() => { onTabAdd("pwsh.exe"); setMenu(null); }} />
-                  </>
+                  shellChoices(defaultShell).map(({ id, shell, label, shortcut }) => (
+                    <MenuItem
+                      key={id}
+                      icon={<Terminal size={13} className={shell === DEFAULT_SHELL ? "" : "text-info"} />}
+                      label={label}
+                      hint={shortcut}
+                      onClick={() => { onTabAdd(shell); setMenu(null); }}
+                    />
+                  ))
                 ) : (
                   menuTab && (
                     <>
@@ -455,7 +489,9 @@ function MenuItem({
       disabled={disabled}
       onClick={onClick}
       className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-[12px] text-tx-secondary transition-colors disabled:opacity-40 ${
-        danger ? "hover:bg-danger hover:text-white" : "hover:bg-accent hover:text-accent-contrast"
+        danger
+          ? "hover:bg-danger hover:text-white focus-visible:bg-danger focus-visible:text-white"
+          : "hover:bg-accent hover:text-accent-contrast focus-visible:bg-accent focus-visible:text-accent-contrast"
       }`}
     >
       <span className="opacity-70">{icon}</span>

@@ -14,8 +14,10 @@ the installed Edge (`channel: "msedge"`). Run it after touching tab, pane or key
 - The mock shell asks for win32-input-mode (`CSI ? 9001 h`) as ConPTY does and decodes those keys back
   to text, so every spec types through that path; `e2e/win32-input.spec.ts` checks the sequences.
   `cargo test -- --ignored` checks the real ConPTY asks for it and takes them.
-- `window.__ELECXTERM_MOCK__` exposes live PTY ids, an IPC log and the raw PTY input (`inputs`);
-  `window.__ELECXTERM_REGISTRY__` (dev only) exposes terminal snapshots.
+- `window.__ELECXTERM_MOCK__` exposes live PTY ids, an IPC log, the raw PTY input (`inputs`), `raw` (send
+  output), `flow`, `emit` (Tauri events) and `appLog`; `window.__ELECXTERM_REGISTRY__` (dev only) exposes
+  terminals and snapshots. Keep the mock as strict as Tauri: it rejects `undefined` store values.
+- `e2e/regressions.spec.ts` holds one test per fixed bug. Write it first and see it fail.
 - Don't dynamic-import app modules from a test: after HMR that yields a second module instance.
 - `expectNoLeakedShells` asserts that live PTYs match the panes on screen.
 - `e2e/terminal-recovery.spec.ts` crashes Edge's GPU process (CDP `Browser.crashGpuProcess`, with a fresh

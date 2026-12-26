@@ -7,6 +7,8 @@ import { CRT_EXIT, IconButton } from "./ui";
 
 interface FindBarProps {
   entry: TerminalEntry;
+  /** ダイアログなどが上に開いている間は true */
+  suspended: boolean;
   onClose: () => void;
 }
 
@@ -24,7 +26,7 @@ function decorations(): ISearchOptions["decorations"] {
 }
 
 /** ペイン内検索バー（VS Code / Windows Terminal と同じ操作感） */
-export function FindBar({ entry, onClose }: FindBarProps) {
+export function FindBar({ entry, suspended, onClose }: FindBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
@@ -32,8 +34,12 @@ export function FindBar({ entry, onClose }: FindBarProps) {
   const [wholeWord, setWholeWord] = useState(false);
   const [result, setResult] = useState<{ index: number; count: number } | null>(null);
 
+  // 開いたときと、上に開いたダイアログが閉じたときに入力欄へフォーカスする
   useEffect(() => {
-    inputRef.current?.focus();
+    if (!suspended) inputRef.current?.focus();
+  }, [suspended]);
+
+  useEffect(() => {
     // 既に選択している文字列があれば初期値にする
     const selection = entry.terminal.getSelection();
     if (selection && !selection.includes("\n")) setQuery(selection);
@@ -99,6 +105,10 @@ export function FindBar({ entry, onClose }: FindBarProps) {
       style={{ "--crt-duration": "300ms" } as React.CSSProperties}
       className="crt-on absolute right-3 top-2 z-30 flex items-center gap-1 rounded-lg border border-border-strong bg-bg-glass p-1 shadow-[var(--shadow-lg)] backdrop-blur-xl"
       onPointerDown={(e) => e.stopPropagation()}
+      // ボタンを押してもフォーカスは入力欄に残す
+      onMouseDown={(e) => {
+        if (e.target !== inputRef.current) e.preventDefault();
+      }}
     >
       <input
         ref={inputRef}

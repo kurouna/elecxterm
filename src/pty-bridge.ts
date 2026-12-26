@@ -81,6 +81,11 @@ class PtyBridge {
     await invoke("resize_pty", { options: { id, rows, cols } });
   }
 
+  /** 出力を処理し終えた量を知らせる。溜まりすぎると Rust 側が読むのを止める（flow_control.rs） */
+  async ack(id: string, bytes: number): Promise<void> {
+    await invoke("ack_pty", { id, bytes });
+  }
+
   /** PTYを破棄する */
   async destroy(id: string): Promise<void> {
     this.writeChains.delete(id);
@@ -90,6 +95,11 @@ class PtyBridge {
   /** 開始ディレクトリ未指定時の既定値（ホームディレクトリ） */
   getDefaultCwd(): Promise<string> {
     return invoke<string>("get_default_cwd");
+  }
+
+  /** Windows のビルド番号（xterm が ConPTY の挙動に合わせるために使う） */
+  getWindowsBuild(): Promise<number | null> {
+    return invoke<number | null>("get_windows_build");
   }
 
   /** PTYの終了イベントをリッスン。終了コードが取れない場合は null */

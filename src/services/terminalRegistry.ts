@@ -3,6 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { SearchAddon } from "@xterm/addon-search";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ptyBridge } from "../pty-bridge";
 import { paneStateStore } from "./PaneStateStore";
@@ -28,6 +29,7 @@ export interface TerminalAppearance {
   lineHeight: number;
   cursorStyle: CursorStyle;
   cursorBlink: boolean;
+  scrollback: number;
   theme: ITheme;
 }
 
@@ -66,6 +68,8 @@ interface InternalEntry extends TerminalEntry {
    */
   ptyId: string;
   generation: number;
+  /** 最後に PTY へ伝えた大きさ */
+  ptySize: { rows: number; cols: number };
   shell?: string;
   cwd?: string;
   /** 現在の PTY が入力を受け付けられるようになったら true で解決する */
@@ -81,6 +85,32 @@ interface InternalEntry extends TerminalEntry {
 }
 
 const entries = new Map<string, InternalEntry>();
+
+/** 処理し終えた出力をまとめて Rust 側へ知らせる単位。flow_control.rs の LOW_WATER より十分小さくする */
+const ACK_BYTES = 128 * 1024;
+/** 名前を読めないコマンドも、これより長く続けば「実行中」とみなす（空の Enter はすぐ終わる） */
+const UNNAMED_COMMAND_MS = 500;
+
+/** 端末全体に共通の振る舞い。設定に応じて App が差し替える */
+interface TerminalBehavior {
+  copyOnSelect: boolean;
+  /** 複数行の貼り付けを確認する。`paste` を呼ぶと貼り付ける。null なら確認しない */
+  confirmPaste: ((text: string, paste: () => void) => void) | null;
+}
+let behavior: TerminalBehavior = { copyOnSelect: true, confirmPaste: null };
+export function setTerminalBehavior(next: TerminalBehavior) {
+  behavior = next;
+}
+
+let windowsBuild: number | undefined;
+/**
+ * Windows のビルド番号を調べておく。最初の端末を作る前に一度呼ぶ。
+ * xterm は ConPTY だと知らないと、広がったときに履歴の行を画面へ引き戻す。ConPTY は自分の画面を
+ * 左上から描き直してくるので、引き戻した行が上書きされて消える（実測）。
+ */
+export async function detectWindowsBuild() {
+  windowsBuild = (await ptyBridge.getWindowsBuild().catch(() => null)) ?? undefined;
+}
 
 /** 立て続けに生成された端末を 1 つの「まとまり」とみなす間隔と、順番に点灯させる刻み */
 const BURST_WINDOW_MS = 400;
@@ -129,6 +159,7 @@ export function applyAppearance(entry: TerminalEntry, next: TerminalAppearance):
   }
   if (current.cursorStyle !== next.cursorStyle) opts.cursorStyle = next.cursorStyle;
   if (current.cursorBlink !== next.cursorBlink) opts.cursorBlink = next.cursorBlink;
+  if (current.scrollback !== next.scrollback) opts.scrollback = next.scrollback;
   if (current.theme !== next.theme) {
     opts.theme = next.theme;
   }
@@ -144,6 +175,7 @@ function pickAppearance(a: TerminalAppearance): TerminalAppearance {
     lineHeight: a.lineHeight,
     cursorStyle: a.cursorStyle,
     cursorBlink: a.cursorBlink,
+    scrollback: a.scrollback,
     theme: a.theme,
   };
 }
@@ -154,7 +186,20 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
   rootEl.className = "terminal-root";
   host.appendChild(rootEl);
 
+  // リンクは Ctrl+クリックで開く（ただのクリックは選択やフォーカスのため）。文字列中の URL も OSC 8 も同じ
+  const link = {
+    activate: (event: MouseEvent, uri: string) => {
+      if (event.ctrlKey) openUrl(uri).catch(() => {});
+    },
+    hover: () => {
+      rootEl.title = "Ctrl+click to open the link";
+    },
+    leave: () => rootEl.removeAttribute("title"),
+  };
+
   const terminal = new Terminal({
+    linkHandler: link,
+    windowsPty: { backend: "conpty", buildNumber: windowsBuild },
     fontFamily: options.fontFamily,
     fontSize: options.fontSize,
     lineHeight: options.lineHeight,
@@ -170,7 +215,7 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
     // テーマ背景は --bg-main と一致するため、不透明描画にしても見た目は変わらず文字が締まる。
     allowTransparency: false,
     allowProposedApi: true,
-    scrollback: 10000,
+    scrollback: options.scrollback,
     smoothScrollDuration: 0,
     theme: options.theme,
   });
@@ -179,11 +224,10 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
   const searchAddon = new SearchAddon();
   terminal.loadAddon(fitAddon);
   terminal.loadAddon(searchAddon);
-  terminal.loadAddon(
-    new WebLinksAddon((_event, uri) => {
-      openUrl(uri).catch(() => {});
-    })
-  );
+  terminal.loadAddon(new WebLinksAddon(link.activate, link));
+  // 絵文字を ConPTY と同じ 2 桁で数える（xterm の既定の表は古く、1 桁になって TUI の表示がずれる）
+  terminal.loadAddon(new Unicode11Addon());
+  terminal.unicode.activeVersion = "11";
   terminal.open(rootEl);
 
   // WebGL は open() の後に読み込む。失ったコンテキストは待たずに DOM レンダラーへ移る（WebglKeeper）
@@ -223,6 +267,7 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
     resumeRenderer: () => webgl.resume(),
     ptyId: paneId,
     generation: 0,
+    ptySize: { rows: 0, cols: 0 },
     rootEl,
     terminal,
     fitAddon,
@@ -270,7 +315,8 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
 
   const readCommandLine = (anchor: { marker: IMarker; col: number } | null): string => {
     if (!anchor || anchor.marker.isDisposed || anchor.marker.line < 0) return "";
-    const buffer = terminal.buffer.active;
+    // 全画面のプログラムが代替画面に描いていても、プロンプトがあるのは通常の画面
+    const buffer = terminal.buffer.normal;
     const row = anchor.marker.line;
     let text = buffer.getLine(row)?.translateToString(true, anchor.col) ?? "";
     for (let y = row + 1; buffer.getLine(y)?.isWrapped; y++) {
@@ -322,7 +368,8 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
       running.command = command;
       paneStateStore.commandStarted(paneId, command, running.startedAt);
     }
-    return command || null;
+    if (command) return command;
+    return Date.now() - running.startedAt > UNNAMED_COMMAND_MS ? "(unknown command)" : null;
   };
 
   // --- win32-input-mode (CSI ? 9001 h/l) ---
@@ -421,19 +468,31 @@ function createEntry(host: HTMLElement, options: TerminalAttachOptions): Interna
 
   // 選択の自動コピー（Windows Terminal の copyOnSelect と同じく、マウスを離した時点で 1 回）。
   // onSelectionChange で拾うと、検索ハイライトなどプログラムによる選択までコピーしてしまう。
+  // ペインの外で離しても届くよう、押したときに window で待ち受ける。
   const onPointerUp = (e: PointerEvent) => {
-    if (e.button === 0 && terminal.hasSelection()) copySelection(terminal);
+    if (e.button !== 0) return;
+    window.removeEventListener("pointerup", onPointerUp);
+    if (behavior.copyOnSelect && terminal.hasSelection()) copySelection(terminal);
   };
-  rootEl.addEventListener("pointerup", onPointerUp);
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button === 0) window.addEventListener("pointerup", onPointerUp);
+  };
+  rootEl.addEventListener("pointerdown", onPointerDown);
 
-  const resizeDisposable = terminal.onResize(({ rows, cols }) => {
-    entry.ready.then((ok) => {
-      if (ok) ptyBridge.resize(entry.ptyId, rows, cols).catch(() => {});
-    });
-  });
+  // Ctrl+V などの貼り付け。確認が要るものだけ、xterm に届く前に引き取る
+  const onPaste = (e: ClipboardEvent) => {
+    const text = e.clipboardData?.getData("text/plain");
+    if (!text || !needsPasteConfirm(terminal, text)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    pasteToTerminal(paneId, text);
+  };
+  rootEl.addEventListener("paste", onPaste, true);
+
+  const resizeDisposable = terminal.onResize(() => syncPtySize(entry));
 
   entry.disposeTerminal = () => {
-    rootEl.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointerup", onPointerUp);
     entry.resetShellState();
     [oscCwd, oscFileUrl, osc133, decset, decrst, titleDisposable, bellDisposable, dataDisposable, resizeDisposable]
       .forEach((d) => d.dispose());
@@ -458,11 +517,29 @@ function startPty(entry: InternalEntry) {
   entry.resetShellState();
   paneStateStore.register(paneId);
 
+  // 流量制御: 処理し終えた量を知らせる。隠れている間はタイマーが絞られて xterm の処理がほとんど
+  // 進まず、待つとコマンドまで止まるので、受け取った時点で知らせる（xterm が溜められる分まで溜まる）
+  let received = 0;
+  let processed = 0;
+  let acked = 0;
+  const reportFlow = () => {
+    const done = document.hidden ? received : processed;
+    if (done - acked < ACK_BYTES) return;
+    ptyBridge.ack(ptyId, done - acked).catch(() => {});
+    acked = done;
+  };
+  const onProcessed = (bytes: number) => {
+    processed += bytes;
+    reportFlow();
+  };
+  document.addEventListener("visibilitychange", reportFlow);
+
   let disposed = false;
   let unlistenExit: (() => void) | null = null;
   let disposeData: (() => void) | null = null;
   entry.disposePty = () => {
     disposed = true;
+    document.removeEventListener("visibilitychange", reportFlow);
     unlistenExit?.();
     disposeData?.();
   };
@@ -482,10 +559,20 @@ function startPty(entry: InternalEntry) {
         return false;
       }
 
+      const size = { rows: terminal.rows, cols: terminal.cols };
+      entry.ptySize = size;
       const { shell, dispose } = await ptyBridge.create(
-        { id: ptyId, cwd: entry.cwd, shell: entry.shell, rows: terminal.rows, cols: terminal.cols },
+        { id: ptyId, cwd: entry.cwd, shell: entry.shell, ...size },
         (data) => {
-          terminal.write(data);
+          received += data.byteLength;
+          try {
+            terminal.write(data, () => onProcessed(data.byteLength));
+          } catch (e) {
+            // 捨てられた分も数えないと、Rust 側が待ち続ける
+            onProcessed(data.byteLength);
+            throw e;
+          }
+          if (document.hidden) reportFlow();
           paneStateStore.markOutput(paneId);
         }
       );
@@ -513,11 +600,17 @@ function startPty(entry: InternalEntry) {
   })();
 
   // 起動中に fit でサイズが変わっていたら、起動後に合わせ直す
-  const requested = { rows: terminal.rows, cols: terminal.cols };
-  entry.ready.then((ok) => {
-    if (ok && (terminal.rows !== requested.rows || terminal.cols !== requested.cols)) {
-      ptyBridge.resize(ptyId, terminal.rows, terminal.cols).catch(() => {});
-    }
+  syncPtySize(entry);
+}
+
+/** 端末の大きさを PTY に伝える。起動を待ち、その時点の大きさが前に伝えたものと違うときだけ送る */
+function syncPtySize(entry: InternalEntry) {
+  const { ready } = entry;
+  ready.then((ok) => {
+    const { rows, cols } = entry.terminal;
+    if (!ok || entry.ready !== ready || (entry.ptySize.rows === rows && entry.ptySize.cols === cols)) return;
+    entry.ptySize = { rows, cols };
+    ptyBridge.resize(entry.ptyId, rows, cols).catch(() => {});
   });
 }
 
@@ -529,7 +622,9 @@ export function restartTerminal(paneId: string) {
   ptyBridge.destroy(entry.ptyId).catch(() => {});
   entry.generation += 1;
   entry.cwd = paneStateStore.getPaneState(paneId).cwd ?? entry.cwd;
-  entry.terminal.write("\x1b[2J\x1b[3J\x1b[H");
+  // RIS: 画面だけでなく、前のプログラムが残した代替画面・マウス報告・カーソル非表示なども戻す。
+  // terminal.reset() と違い、書き込み待ちの古い出力より後に効く
+  entry.terminal.write("\x1bc");
   // 再起動は電源の入れ直し
   powerOn(paneElement(paneId), 480);
   startPty(entry);
@@ -563,7 +658,18 @@ export function focusTerminal(paneId: string) {
 
 /** ペインの端末に文字列を貼り付ける（bracketed paste 対応） */
 export function pasteToTerminal(paneId: string, text: string) {
-  entries.get(paneId)?.terminal.paste(text);
+  const terminal = entries.get(paneId)?.terminal;
+  if (!terminal) return;
+  if (behavior.confirmPaste && needsPasteConfirm(terminal, text)) {
+    behavior.confirmPaste(text, () => entries.get(paneId)?.terminal.paste(text));
+  } else {
+    terminal.paste(text);
+  }
+}
+
+/** 貼った行がそのまま実行されてしまう貼り付けか（bracketed paste を使うプログラムは自分で扱う） */
+function needsPasteConfirm(terminal: Terminal, text: string): boolean {
+  return behavior.confirmPaste !== null && !terminal.modes.bracketedPasteMode && /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
 }
 
 /** 現在の選択範囲をコピーする。選択が無い（行末より先の空白だけを選んだ場合も含む）なら false */
@@ -606,5 +712,8 @@ export function destroyOrphanTerminals(livePaneIds: Iterable<string>) {
 // 開発時のみ: e2e テストが「アプリが実際に使っている」レジストリから画面の文字を読めるようにする
 // （テスト側で動的 import すると、HMR 後は別のモジュールインスタンスを読んでしまうため）
 if (import.meta.env.DEV) {
-  (window as unknown as { __ELECXTERM_REGISTRY__: unknown }).__ELECXTERM_REGISTRY__ = { getTerminalSnapshot };
+  (window as unknown as { __ELECXTERM_REGISTRY__: unknown }).__ELECXTERM_REGISTRY__ = {
+    getTerminalSnapshot,
+    getTerminal: (paneId: string) => entries.get(paneId)?.terminal,
+  };
 }

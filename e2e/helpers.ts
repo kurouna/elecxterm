@@ -1,4 +1,5 @@
 import { expect, Page } from "@playwright/test";
+import type { Terminal } from "@xterm/xterm";
 
 /**
  * e2e テストの共通操作。ブラウザでは src/dev/mockTauri.ts が IPC をモックし、
@@ -7,16 +8,23 @@ import { expect, Page } from "@playwright/test";
 
 type MockHooks = {
   livePtys: () => string[];
-  log: { cmd: string; id?: string; shell?: string }[];
+  log: { cmd: string; id?: string; shell?: string; size?: string }[];
   /** PTY へ書き込まれた入力（win32-input-mode の列もそのまま） */
   inputs: { id: string; data: string }[];
+  /** ウィンドウを閉じる・URL を開くといった、アプリの外への操作 */
+  appLog: { cmd: string; url?: string }[];
+  raw: (id: string, text: string) => void;
+  flow: (id: string) => { bytes: number; acked: number };
+  emit: (event: string, payload?: unknown) => Promise<void>;
 };
 
 declare global {
   interface Window {
     __ELECXTERM_MOCK__: MockHooks;
     /** 開発ビルドで terminalRegistry が公開する（画面の文字の読み取り用） */
-    __ELECXTERM_REGISTRY__: { getTerminalSnapshot: (paneId: string, maxLines: number) => string[] };
+    __ELECXTERM_REGISTRY__: { getTerminalSnapshot: (paneId: string, maxLines: number) => string[];
+      getTerminal: (paneId: string) => Terminal;
+    };
   }
 }
 
@@ -81,6 +89,21 @@ export function screenText(page: Page, paneId: string): Promise<string> {
 /** シェルのプロンプトが出るまで待つ（疑似シェルの起動完了） */
 export async function waitForPrompt(page: Page, paneId: string) {
   await expect.poll(() => screenText(page, paneId)).toMatch(/>\s*$/);
+}
+
+/** シェルの出力として任意の文字列を流す（描画されるまで少し待つ） */
+export async function shellOutput(page: Page, paneId: string, text: string) {
+  await page.evaluate(([id, t]) => window.__ELECXTERM_MOCK__.raw(id, t), [paneId, text]);
+  await page.waitForTimeout(150);
+}
+
+/** パレットで検索して先頭の項目を実行する */
+export async function runPalette(page: Page, query: string) {
+  await page.keyboard.press("Control+Shift+K");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("combobox").fill(query);
+  await page.keyboard.press("Enter");
+  await expect(palette).toHaveCount(0);
 }
 
 /** フォーカス中の端末へコマンドを打って Enter */

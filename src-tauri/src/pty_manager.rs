@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter};
+use crate::flow_control::FlowControl;
 use dashmap::DashMap;
 use thiserror::Error;
 use parking_lot::Mutex;
@@ -24,13 +24,16 @@ const NO_SHELL_INTEGRATION_ENV: &str = "ELECXTERM_NO_SHELL_INTEGRATION";
 /// - OSC 133;D;<終了コード>（直前のコマンドの終了）
 /// - OSC 133;A（プロンプト開始）/ OSC 133;B（プロンプト終了 = 入力開始位置）
 /// - OSC 9;9（カレントディレクトリ）
+///
 /// を送らせるスクリプト。プロファイル（oh-my-posh 等）が定義した prompt を壊さないよう、
 /// 既存の関数を呼び出した結果の前後に付け足すだけにする。`$?` は最初に読まないと上書きされる。
+/// 元の prompt も `$?` を見る（失敗を色で示すなど）ので、呼ぶ直前に失敗の状態へ戻しておく。
 const PWSH_INTEGRATION_SCRIPT: &str = r#"
 $global:__elecxtermPrompt = $function:prompt
 function global:prompt {
   $ok = $?
   $code = if ($ok) { 0 } elseif ($global:LASTEXITCODE) { $global:LASTEXITCODE } else { 1 }
+  if (-not $ok) { Write-Error 'failed' -ErrorAction Ignore }
   $out = & $global:__elecxtermPrompt
   $e = [char]27
   $loc = $executionContext.SessionState.Path.CurrentLocation
@@ -59,6 +62,18 @@ struct PtyInstance {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// 最後に適用したサイズ (rows, cols)
     size: Mutex<(u16, u16)>,
+    flow: Arc<FlowControl>,
+}
+
+impl PtyInstance {
+    /// 子プロセスを止めて片付ける。ClosePseudoConsole（master の drop）は出力が掃けるまで
+    /// ブロックしうるため、blocking スレッドから呼ぶ。
+    fn shut_down(self: Arc<Self>) {
+        // 流量制御で止まっている読み取りスレッドを動かす
+        self.flow.close();
+        // 既に終了していれば kill は失敗するが、その場合は何もする必要がない
+        let _ = self.killer.lock().kill();
+    }
 }
 
 /// PTYマネージャー: 複数のPTYインスタンスを非同期管理
@@ -83,12 +98,6 @@ pub struct PtyResizeOptions {
     pub cols: u16,
 }
 
-/// `pty-exit-{id}` イベントのペイロード
-#[derive(Serialize, Clone)]
-struct PtyExitPayload {
-    code: Option<u32>,
-}
-
 impl PtyManager {
     pub fn new() -> Self {
         PtyManager {
@@ -97,12 +106,13 @@ impl PtyManager {
     }
 
     /// 新しいPTYインスタンスを生成し、出力をフロントエンドにストリームする。
+    /// シェルが終わったら `on_exit` に終了コードを渡す。
     /// 戻り値は実際に起動したシェル（pwsh が無い場合のフォールバックを反映）。
     pub async fn create_pty(
         &self,
-        app_handle: &AppHandle,
         options: PtyCreateOptions,
         on_data: Channel<InvokeResponseBody>,
+        on_exit: impl FnOnce(Option<u32>) + Send + 'static,
     ) -> Result<String, PtyError> {
         // 同じ ID が残っているのはフロントがリロードされた場合だけ。古い PTY は
         // もう誰も出力を受け取れないので、破棄して作り直す。
@@ -165,7 +175,9 @@ impl PtyManager {
             master: Mutex::new(master),
             killer: Mutex::new(killer),
             size: Mutex::new((rows, cols)),
+            flow: Arc::new(FlowControl::default()),
         });
+        let flow = Arc::clone(&instance.flow);
         self.instances.insert(pty_id.clone(), instance);
 
         // 出力読み取りスレッド。ブロッキング read を専用スレッドで回すことで、
@@ -184,6 +196,7 @@ impl PtyManager {
                             if on_data.send(InvokeResponseBody::Raw(buf[..n].to_vec())).is_err() {
                                 break;
                             }
+                            flow.sent(n);
                         }
                     }
                 }
@@ -191,14 +204,11 @@ impl PtyManager {
 
         // 子プロセス終了監視スレッド。子プロセスを所有して wait() でブロックする
         // （kill は ChildKiller 経由で行えるのでロック競合は起きない）。
-        let app_for_wait = app_handle.clone();
-        let id_for_wait = pty_id.clone();
         let mut child = child;
         let spawn_waiter = std::thread::Builder::new()
             .name(format!("pty-wait-{pty_id}"))
             .spawn(move || {
-                let code = child.wait().ok().map(|status| status.exit_code());
-                let _ = app_for_wait.emit(&format!("pty-exit-{id_for_wait}"), PtyExitPayload { code });
+                on_exit(child.wait().ok().map(|status| status.exit_code()));
             });
 
         if let Err(e) = spawn_reader.and(spawn_waiter) {
@@ -231,12 +241,8 @@ impl PtyManager {
         tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
             let master = instance.master.lock();
             let mut size = instance.size.lock();
-            // サイズが変わっていない場合、ConPTY が通知を発火せず TUI アプリが
-            // 再描画しないことがある。一度ずらしてから戻すことで明示的に通知する。
             if *size == (rows, cols) {
-                master
-                    .resize(PtySize { rows: rows.saturating_add(1), cols, pixel_width: 0, pixel_height: 0 })
-                    .map_err(|e| e.to_string())?;
+                return Ok(());
             }
             master
                 .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -257,15 +263,25 @@ impl PtyManager {
             return Ok(());
         };
 
-        // ClosePseudoConsole（master の drop）は出力が掃けるまでブロックしうるため、
-        // kill と drop は blocking スレッドで行う。
-        tauri::async_runtime::spawn_blocking(move || {
-            // 既に終了していれば kill は失敗するが、その場合は何もする必要がない
-            let _ = instance.killer.lock().kill();
-            drop(instance);
-        })
-        .await
+        tauri::async_runtime::spawn_blocking(move || instance.shut_down())
+            .await
         .map_err(|e| PtyError::Internal("spawn_blocking".into(), e.to_string()))
+    }
+
+    /// フロントが出力を処理し終えた量を受け取る（流量制御）
+    pub fn acknowledge(&self, id: &str, bytes: usize) {
+        if let Some(instance) = self.instances.get(id) {
+            instance.flow.acknowledged(bytes);
+        }
+    }
+
+    /// すべての PTY を破棄する。ページが読み直されると出力の受け手がいなくなり、
+    /// 再起動したシェル（`_rN`）のように、誰も ID を知らない PTY も残るため。
+    pub fn destroy_all(&self) {
+        let ids: Vec<String> = self.instances.iter().map(|entry| entry.key().clone()).collect();
+        for (_, instance) in ids.iter().filter_map(|id| self.instances.remove(id)) {
+            tauri::async_runtime::spawn_blocking(move || instance.shut_down());
+        }
     }
 
     fn get_instance(&self, id: &str) -> Result<Arc<PtyInstance>, PtyError> {
@@ -423,12 +439,7 @@ mod tests {
     #[test]
     #[ignore]
     fn powershell_reports_exit_code() {
-        // pwsh (PowerShell 7) が無ければ、アプリと同じく Windows PowerShell で確かめる
-        let shell = if std::process::Command::new("pwsh.exe").arg("-v").output().is_ok() {
-            "pwsh.exe"
-        } else {
-            "powershell.exe"
-        };
+        let shell = powershell();
         eprintln!("testing shell integration with {shell}");
         let out = run_shell(shell, "cmd /c exit 3\rSet-Location C:\\Windows\rexit\r");
         assert!(out.contains("\x1b]133;D;3"), "exit code not reported: {out:?}");
@@ -457,6 +468,104 @@ mod tests {
         let out = run_shell("cmd.exe", &typed);
         assert!(out.contains("\x1b[?9001h"), "win32-input-mode not asked for: {out:?}");
         assert!(out.contains("w32ok"), "keys sent as win32 input not taken: {out:?}");
+    }
+
+    /// 利用者が定義した prompt から見える `$?` が、直前のコマンドの結果のままであること
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn powershell_prompt_still_sees_the_last_status() {
+        let shell = powershell();
+        let out = run_shell(
+            shell,
+            "$global:__elecxtermPrompt = { \"<ok=$?>\" }\rcmd /c exit 3\rcmd /c exit 0\rexit\r",
+        );
+        assert!(out.contains("<ok=False>"), "failure hidden from the prompt: {out:?}");
+        assert!(out.contains("\x1b]133;D;3"), "exit code not reported: {out:?}");
+        assert!(out.contains("<ok=True>"), "success hidden from the prompt: {out:?}");
+    }
+
+    /// 出力を受け取った量を数えながら、cmd の PTY を 1 つ作る
+    #[cfg(windows)]
+    fn counting_pty(manager: &PtyManager, id: &str) -> Arc<std::sync::atomic::AtomicUsize> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let received = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&received);
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Raw(bytes) = body {
+                counter.fetch_add(bytes.len(), Ordering::SeqCst);
+            }
+            Ok(())
+        });
+        let options = PtyCreateOptions {
+            id: id.into(),
+            cwd: None,
+            shell: Some("cmd.exe".into()),
+            rows: Some(30),
+            cols: Some(120),
+        };
+        tauri::async_runtime::block_on(manager.create_pty(options, channel, |_| {})).expect("create");
+        received
+    }
+
+    /// 受け手が処理しきれない間は出力を溜め込まず、処理が進めば続きが流れること
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn a_flood_waits_for_the_frontend() {
+        use crate::flow_control::HIGH_WATER;
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        let manager = PtyManager::new();
+        let received = counting_pty(&manager, "flood");
+        std::thread::sleep(Duration::from_millis(800));
+        let run = |command: &str| {
+            tauri::async_runtime::block_on(manager.write_to_pty("flood", command.as_bytes().to_vec())).unwrap()
+        };
+        run("\x1b[1;1R");
+        run("for /l %i in (1,1,60000) do @echo %i aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r");
+        // 増えなくなるまで待つ
+        let settle = || {
+            let mut last = 0;
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(300));
+                let now = received.load(Ordering::SeqCst);
+                if now == last && now > 100_000 {
+                    break;
+                }
+                last = now;
+            }
+            last
+        };
+        let held = settle();
+        assert!(held < HIGH_WATER + 2 * READ_BUFFER_SIZE, "{held} bytes were sent without waiting");
+        manager.acknowledge("flood", held);
+        assert!(settle() > held, "output did not resume");
+        // 待っている読み取りスレッドがあっても、破棄が終わること
+        tauri::async_runtime::block_on(manager.destroy_pty("flood")).unwrap();
+    }
+
+    /// ページを読み直したら、前のページのシェルが 1 つも残らないこと
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn a_reload_leaves_no_shell_behind() {
+        let manager = PtyManager::new();
+        counting_pty(&manager, "a");
+        counting_pty(&manager, "a_r1");
+        assert_eq!(manager.instances.len(), 2);
+        manager.destroy_all();
+        assert_eq!(manager.instances.len(), 0);
+    }
+
+    #[cfg(windows)]
+    fn powershell() -> &'static str {
+        // pwsh (PowerShell 7) が無ければ、アプリと同じく Windows PowerShell で確かめる
+        if std::process::Command::new("pwsh.exe").arg("-v").output().is_ok() {
+            "pwsh.exe"
+        } else {
+            "powershell.exe"
+        }
     }
 
     #[test]

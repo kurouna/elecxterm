@@ -5,6 +5,7 @@ import "./index.css";
 
 import { ThemeProvider } from "./ThemeContext";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { detectWindowsBuild } from "./services/terminalRegistry";
 
 async function bootstrap() {
   // 開発時に通常のブラウザで開いた場合は IPC をモックする（本番ビルドからは除去される）。
@@ -20,6 +21,8 @@ async function bootstrap() {
     const { installTauriMock } = await import("./dev/mockTauri");
     installTauriMock();
   }
+
+  await detectWindowsBuild();
 
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>

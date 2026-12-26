@@ -1,6 +1,13 @@
 use crate::pty_manager::{home_dir, PtyCreateOptions, PtyResizeOptions, SharedPtyManager};
-use tauri::{AppHandle, State};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
 use tauri::ipc::{Channel, InvokeResponseBody};
+
+/// `pty-exit-{id}` イベントのペイロード
+#[derive(Serialize, Clone)]
+struct PtyExitPayload {
+    code: Option<u32>,
+}
 
 /// PTYインスタンスを新規作成するコマンド。実際に起動したシェル名を返す。
 /// on_data: PTY 出力を生バイトでフロントへ流す Channel（JSON 化を避ける高速経路）
@@ -11,7 +18,11 @@ pub async fn create_pty(
     options: PtyCreateOptions,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<String, String> {
-    state.create_pty(&app_handle, options, on_data).await.map_err(|e| e.to_string())
+    let exit_event = format!("pty-exit-{}", options.id);
+    let on_exit = move |code| {
+        let _ = app_handle.emit(&exit_event, PtyExitPayload { code });
+    };
+    state.create_pty(options, on_data, on_exit).await.map_err(|e| e.to_string())
 }
 
 /// PTYに入力データを書き込むコマンド
@@ -41,6 +52,21 @@ pub async fn get_default_cwd() -> Result<String, String> {
         .or_else(|| std::env::current_dir().ok())
         .map(|p| p.to_string_lossy().into_owned())
         .ok_or_else(|| "Failed to resolve default directory".to_string())
+}
+
+/// Windows のビルド番号。xterm.js が ConPTY の版ごとの挙動に合わせるために使う。
+#[tauri::command]
+pub fn get_windows_build() -> Option<u32> {
+    #[cfg(windows)]
+    return Some(windows_version::OsVersion::current().build);
+    #[cfg(not(windows))]
+    None
+}
+
+/// フロントが出力を処理し終えた量（バイト数）を受け取るコマンド
+#[tauri::command]
+pub fn ack_pty(state: State<'_, SharedPtyManager>, id: String, bytes: usize) {
+    state.acknowledge(&id, bytes);
 }
 
 /// PTYインスタンスを破棄するコマンド

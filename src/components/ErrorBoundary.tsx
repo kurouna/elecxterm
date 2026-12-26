@@ -1,4 +1,5 @@
 import { Component, ErrorInfo, ReactNode } from "react";
+import { revealWindow } from "../services/revealWindow";
 
 interface Props {
   children: ReactNode;
@@ -22,6 +23,8 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("Unhandled UI error:", error, info.componentStack);
+    // 最初の描画で落ちたときは、まだウィンドウが隠れている
+    revealWindow();
   }
 
   private handleReload = () => {
