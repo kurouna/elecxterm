@@ -15,7 +15,7 @@ const versions = {
   "src-tauri/Cargo.lock": read("src-tauri/Cargo.lock").match(/name = "elecxterm"\nversion = "(.+)"/)?.[1],
 };
 const tag = process.argv[2];
-if (tag) versions[`tag ${tag}`] = tag.replace(/^v/, "");
+if (tag !== undefined) versions[`tag ${tag}`] = tag.replace(/^v/, "");
 
 for (const [where, version] of Object.entries(versions)) console.log(`${version ?? "(not found)"}  ${where}`);
 if (new Set(Object.values(versions)).size !== 1 || !versions["package.json"]) {

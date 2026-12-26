@@ -5,6 +5,10 @@ on:
     tags:
       - 'v*.*.*'
 
+# 書き込みは、リリースを作るジョブだけに許す
+permissions:
+  contents: read
+
 jobs:
   test:
     uses: ./.github/workflows/ci.yml

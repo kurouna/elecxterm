@@ -47,7 +47,9 @@ the bubble phase, so a component inside can claim a key with `preventDefault`.
 
 What opens and closes inside `AnimatePresence` takes its `key` from `useOpenCount(open)` (`ui.tsx`). With a
 fixed key, opening it again during its closing animation reuses the half-closed element: it stays squashed
-out of sight, and focus and selection are not set up again, so keys leak into the shell. Clean up when
+out of sight, and focus and selection are not set up again, so keys leak into the shell. For a moment the
+old and the new one are both there, so position it (`absolute` / `fixed`) or they sit side by side. An
+exiting element keeps its last props. Clean up when
 `useIsPresent()` turns false, not on unmount, which comes after the new one is already open.
 
 A pane never auto-focuses while an overlay is open — keystrokes would leak into the shell.
@@ -75,4 +77,4 @@ in a layout effect so the new View Transition snapshot already has the new color
 
 `useWindowMaterial.ts` applies Mica / Mica Alt (Windows 11 only, detected via UA-CH) and sets
 `<html data-material>` so CSS makes only the chrome and gaps translucent. The window theme is synced
-with `setTheme` (null when the app theme is "system").
+with `setTheme`: null (follow the OS) while no material is used or the app theme is "system".

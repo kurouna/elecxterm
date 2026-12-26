@@ -138,6 +138,8 @@ test.describe("check-version", () => {
     expect(check()).toBe("ok");
     expect(check("v1.2.3")).toBe("ok");
     expect(check("v1.2.4")).toBe("mismatch");
+    // タグの名前が取れなかったのを、タグ無しと取り違えない
+    expect(check("")).toBe("mismatch");
   });
 
   test("looks at both versions in package-lock.json", () => {

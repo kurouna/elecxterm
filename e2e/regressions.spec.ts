@@ -9,6 +9,7 @@ import {
   runCommand,
   runPalette,
   screenText,
+  settled,
   shellOutput,
   stored,
   tabs,
@@ -26,7 +27,7 @@ test.beforeEach(async ({ page, context }) => {
   [pane] = await paneIds(page);
   await waitForPrompt(page, pane);
   // 電源オンの演出中は座標がずれるので、終わるのを待つ
-  await page.waitForTimeout(600);
+  await settled(page);
 });
 
 const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
@@ -61,7 +62,7 @@ async function split(page: Page) {
   await expect(visiblePanes(page)).toHaveCount(before + 1);
   const ids = await paneIds(page);
   await waitForPrompt(page, ids[ids.length - 1]);
-  await page.waitForTimeout(700);
+  await settled(page);
   return ids;
 }
 

@@ -99,6 +99,23 @@ export async function waitForPrompt(page: Page, paneId: string) {
   await expect.poll(() => screenText(page, paneId)).toMatch(/>\s*$/);
 }
 
+/**
+ * 電源オンなどの演出が終わって、座標が動かなくなるまで待つ。混んでいると演出は数百 ms 遅れて
+ * 始まるので、固定の時間では足りないことがある。始まる前に抜けないよう、しばらく静かなことを確かめる
+ */
+export async function settled(page: Page) {
+  await page.waitForFunction(() => {
+    const w = window as unknown as { quietSince?: number };
+    const moving =
+      document.querySelector(".pane.crt-on, .pane.crt-off") !== null ||
+      document.getAnimations().some((a) => a.playState === "running" && a.effect?.getComputedTiming().endTime !== Infinity);
+    if (moving || w.quietSince === undefined) w.quietSince = performance.now();
+    if (performance.now() - w.quietSince < 200) return false;
+    delete w.quietSince;
+    return true;
+  }, undefined, { polling: "raf" });
+}
+
 /** シェルの出力として任意の文字列を流す（描画されるまで少し待つ） */
 export async function shellOutput(page: Page, paneId: string, text: string) {
   await page.evaluate(([id, t]) => window.__ELECXTERM_MOCK__.raw(id, t), [paneId, text]);

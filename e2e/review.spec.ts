@@ -1,7 +1,7 @@
 import { expect, Page, test } from "@playwright/test";
 import {
   allPaneIds, expectFocusedPane, expectNoLeakedShells, openApp, paneIds, ptyInput, runCommand, runPalette,
-  screenText, shellOutput, stored, tabs, visiblePanes, waitForPrompt,
+  screenText, settled, shellOutput, stored, tabs, visiblePanes, waitForPrompt,
 } from "./helpers";
 
 /** コードレビュー（2026-12）で見つかった不具合が戻ってこないことを確かめる */
@@ -14,7 +14,7 @@ test.beforeEach(async ({ page, context }) => {
   [pane] = await paneIds(page);
   await waitForPrompt(page, pane);
   // 電源オンの演出中は座標がずれるので、終わるのを待つ
-  await page.waitForTimeout(600);
+  await settled(page);
 });
 
 const dialog = (page: Page, name: string) => page.getByRole("dialog", { name });
@@ -32,7 +32,7 @@ async function split(page: Page, keys = "Control+Shift+D") {
   await expect(visiblePanes(page)).toHaveCount(before + 1);
   const ids = await paneIds(page);
   await waitForPrompt(page, ids[ids.length - 1]);
-  await page.waitForTimeout(700);
+  await settled(page);
   return ids;
 }
 
@@ -41,7 +41,7 @@ async function newTab(page: Page) {
   await page.keyboard.press("Control+Shift+T");
   await expect(tabs(page)).toHaveCount(before + 1);
   await waitForPrompt(page, (await paneIds(page))[0]);
-  await page.waitForTimeout(700);
+  await settled(page);
 }
 
 async function openSettings(page: Page) {
@@ -49,6 +49,15 @@ async function openSettings(page: Page) {
   await page.waitForTimeout(500);
   return dialog(page, "Settings");
 }
+
+/** 検索結果のハイライトの色（無ければ空） */
+const highlight = (page: Page) =>
+  page.evaluate((id) => {
+    type Decorated = { _core: { _decorationService: { decorations: Iterable<{ isDisposed: boolean; options: { backgroundColor?: string } }> } } };
+    const t = window.__ELECXTERM_REGISTRY__.getTerminal(id) as unknown as Decorated;
+    // xterm は破棄した装飾をすぐには一覧から外さない
+    return [...t._core._decorationService.decorations].filter((d) => !d.isDisposed).map((d) => d.options.backgroundColor).filter(Boolean)[0] ?? "";
+  }, pane);
 
 /** 色（#rgb / rgb() / color()）どうしのコントラスト比を、ブラウザに計算させる */
 const contrast = (page: Page, a: string, b: string) =>
@@ -133,9 +142,11 @@ test.describe("panes", () => {
     await shellOutput(page, right, Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\r\n") + "\r\n");
     await page.evaluate((id) => window.__ELECXTERM_MOCK__.emit(`pty-exit-${id}`, { code: 1 }), right);
     await page.waitForTimeout(600);
+    await settled(page);
     await page.evaluate((id) => window.__ELECXTERM_REGISTRY__.getTerminal(id).scrollToTop(), right);
     const jump = (await page.getByRole("button", { name: "Jump to bottom" }).boundingBox())!;
     await page.waitForTimeout(300);
+    await settled(page);
     const banner = (await page.getByText("Process exited (code 1)").locator("..").boundingBox())!;
     expect(jump.y + jump.height <= banner.y || jump.x + jump.width <= banner.x).toBe(true);
   });
@@ -162,10 +173,8 @@ test.describe("panes", () => {
     await page.waitForTimeout(200);
     await page.evaluate((id) => window.__ELECXTERM_MOCK__.emit(`pty-exit-${id}_r1`, { code: 0 }), pane);
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(1200);
-    const log = await powerOnLog(page);
-    expect(log.filter((type) => type === "start")).toHaveLength(2);
-    expect(log[log.length - 1]).toBe("end");
+    await expect.poll(async () => (await powerOnLog(page)).filter((type) => type === "start")).toHaveLength(2);
+    await expect.poll(async () => (await powerOnLog(page)).slice(-1)).toEqual(["end"]);
   });
 
   test("a power-on that starts late on a busy machine is not cut short", async ({ page }) => {
@@ -501,23 +510,17 @@ test.describe("colors", () => {
     // UI は明るく、端末の配色は暗い（Dracula に明るい版は無い）
     await page.evaluate(() => localStorage.setItem("elecxterm-theme", "light"));
     await restart(page);
-    const highlight = () => page.evaluate((id) => {
-      type Decorated = { _core: { _decorationService: { decorations: Iterable<{ isDisposed: boolean; options: { backgroundColor?: string } }> } } };
-      const t = window.__ELECXTERM_REGISTRY__.getTerminal(id) as unknown as Decorated;
-      // xterm は破棄した装飾をすぐには一覧から外さない
-      return [...t._core._decorationService.decorations].filter((d) => !d.isDisposed).map((d) => d.options.backgroundColor).filter(Boolean)[0] ?? "";
-    }, pane);
     await page.keyboard.press("Control+Shift+S");
     await page.getByRole("textbox", { name: "Find in terminal" }).fill("Microsoft");
-    await expect.poll(highlight).not.toBe("");
-    expect(await contrast(page, "#1f2937", await highlight())).toBeGreaterThan(4.5);
+    await expect.poll(() => highlight(page)).not.toBe("");
+    expect(await contrast(page, "#1f2937", await highlight(page))).toBeGreaterThan(4.5);
 
     // 検索したまま配色を変える
     const settings = await openSettings(page);
     await settings.getByRole("button", { name: /Dracula/ }).click();
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
-    await expect.poll(async () => contrast(page, "#f8f8f2", (await highlight()) || "#f8f8f2")).toBeGreaterThan(4.5);
+    await expect.poll(async () => contrast(page, "#f8f8f2", (await highlight(page)) || "#f8f8f2")).toBeGreaterThan(4.5);
   });
 });
 
@@ -725,6 +728,7 @@ test("what floats over a narrow pane stays inside it", async ({ page }) => {
   };
   await page.keyboard.press("Control+Shift+S");
   await page.waitForTimeout(500);
+  await settled(page);
   const field = page.getByRole("textbox", { name: "Find in terminal" });
   await inside((await field.boundingBox())!);
   expect((await field.boundingBox())!.width).toBeGreaterThan(50);
@@ -735,6 +739,7 @@ test("what floats over a narrow pane stays inside it", async ({ page }) => {
   await runCommand(page, "exit 3");
   await expect(page.getByText("Process exited (code 3)", { exact: true })).toBeVisible();
   await page.waitForTimeout(500);
+  await settled(page);
   await inside((await page.getByText("Process exited (code 3)", { exact: true }).boundingBox())!);
   await inside((await page.getByRole("button", { name: "Restart" }).boundingBox())!);
 });
@@ -754,6 +759,7 @@ test.describe("opening something again while it is still closing", () => {
   /** 閉じる演出（約 0.26 秒）の途中で開き直しても、見える大きさで、入力先になっていること */
   const usable = async (page: Page, name: string) => {
     await page.waitForTimeout(800);
+    await settled(page);
     await expect(dialog(page, name)).toHaveCount(1);
     const panel = await dialog(page, name).getByRole("button").last().boundingBox();
     expect(panel?.width ?? 0).toBeGreaterThan(20);
@@ -781,6 +787,7 @@ test.describe("opening something again while it is still closing", () => {
       await page.waitForTimeout(delay);
       await page.keyboard.press("Control+Shift+S");
       await page.waitForTimeout(800);
+      await settled(page);
       await expect(field).toHaveCount(1);
       await expect(field).toBeFocused();
       expect((await field.boundingBox())!.width).toBeGreaterThan(100);
@@ -799,11 +806,41 @@ test.describe("opening something again while it is still closing", () => {
     expect((await shown.boundingBox())!.width).toBeGreaterThan(60);
   });
 
+  test("the font size display stays in the middle while the old one goes out", async ({ page }) => {
+    // 描画のたびに、出ている数と、新しい方の中央からのずれを記録する
+    await page.evaluate(() => {
+      const seen = ((window as unknown as { hud: { both: number; off: number } }).hud = { both: 0, off: 0 });
+      const look = () => {
+        const huds = [...document.querySelectorAll('[role="status"] .crt-on')].filter((el) => el.textContent?.startsWith("Aa"));
+        if (huds.length > 1) {
+          seen.both++;
+          const box = huds[huds.length - 1].getBoundingClientRect();
+          seen.off = Math.max(seen.off, Math.abs(box.left + box.width / 2 - innerWidth / 2));
+        }
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    const hud = () => page.evaluate(() => (window as unknown as { hud: { both: number; off: number } }).hud);
+    // 閉じる演出は短く、テスト側から押すと間に合わないことがあるので、ページの中で押す
+    const again = page.evaluate(async () => {
+      while (!document.querySelector('[role="status"] .crt-on[inert]')) await new Promise(requestAnimationFrame);
+      const key = { code: "Minus", key: "_", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true };
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", key));
+    });
+    await page.keyboard.press("Control+Shift+Minus");
+    await again;
+    await expect.poll(async () => (await hud()).both).toBeGreaterThan(2);
+    await page.waitForTimeout(300);
+    expect((await hud()).off).toBeLessThan(2);
+  });
+
   for (const delay of [60, 200, 240]) {
     test(`a card in the overview that is filtered away and back (${delay} ms)`, async ({ page }) => {
       await split(page);
       await page.keyboard.press("Control+Shift+O");
       await page.waitForTimeout(500);
+      await settled(page);
       const filter = page.getByRole("textbox", { name: "Filter panes" });
       const cards = page.locator("[data-overview-pane]");
       const width = (await cards.first().boundingBox())!.width;
@@ -814,6 +851,7 @@ test.describe("opening something again while it is still closing", () => {
       await page.waitForTimeout(delay);
       await filter.fill("");
       await page.waitForTimeout(900);
+      await settled(page);
       await expect(cards).toHaveCount(2);
       for (const card of await cards.all()) expect((await card.boundingBox())!.width).toBeGreaterThan(width * 0.9);
     });
@@ -827,6 +865,7 @@ test.describe("opening something again while it is still closing", () => {
       await page.waitForTimeout(delay);
       await open();
       await page.waitForTimeout(800);
+      await settled(page);
       await expect(page.getByRole("menu")).toHaveCount(1);
       expect((await page.getByRole("menu").boundingBox())!.width).toBeGreaterThan(100);
       await page.keyboard.press("ArrowDown");
@@ -846,6 +885,7 @@ test.describe("opening something again while it is still closing", () => {
       await page.waitForTimeout(delay);
       await page.keyboard.press("Control+Shift+B");
       await page.waitForTimeout(900);
+      await settled(page);
       await expect(line).toHaveCount(1);
       const box = (await line.boundingBox())!;
       expect(box.height).toBeCloseTo(height, 1);
@@ -891,6 +931,7 @@ test.describe("restoring a session", () => {
     const ids = await allPaneIds(page);
     expect(new Set(ids).size).toBe(3);
     await waitForPrompt(page, ids[0]);
+    await settled(page);
     const [left, right] = await Promise.all(ids.slice(0, 2).map((id) => page.locator(`.pane[data-pane-id="${id}"]`).boundingBox()));
     expect(Math.abs(left!.width - right!.width)).toBeLessThan(3);
     await expect(page.getByTitle(/^Font size/)).toHaveText("14px");
@@ -954,8 +995,18 @@ test("a shell that fails to start says so, and Enter tries again", async ({ page
   await expect(page.getByText("Shell failed to start")).toHaveCount(0);
   await runCommand(page, "echo back");
   await expect.poll(() => screenText(page, right)).toMatch(/^back$/m);
-  // 失敗したシェルは無いものとして閉じられる
+});
+
+test("a pane whose shell failed to start closes without asking", async ({ page }) => {
+  await page.evaluate(() => { window.__ELECXTERM_MOCK__.delays.failStart = true; });
+  await page.keyboard.press("Control+Shift+D");
+  await expect(page.getByText("Shell failed to start")).toBeVisible();
+  const [, right] = await paneIds(page);
+  await expectFocusedPane(page, right);
   await page.keyboard.press("Control+Shift+W");
   await expect(visiblePanes(page)).toHaveCount(1);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expectFocusedPane(page, pane);
+  expect(await page.evaluate(() => window.__ELECXTERM_REGISTRY__.paneStateIds())).toEqual([pane]);
   await expectNoLeakedShells(page);
 });

@@ -166,7 +166,7 @@ impl PtyManager {
         }
         // 先に数えてから確かめるので、同時に呼ばれても上限を超えない
         let others = self.starting.fetch_add(1, Ordering::SeqCst);
-        let _starting = Starting(&self.starting);
+        let starting = Starting(&self.starting);
         if self.instances.len() + others >= self.max_instances {
             return Err(PtyError::TooManyInstances(self.max_instances));
         }
@@ -229,6 +229,8 @@ impl PtyManager {
         if let Some(replaced) = self.instances.insert(pty_id.clone(), Arc::clone(&instance)) {
             tauri::async_runtime::spawn_blocking(move || replaced.shut_down());
         }
+        // ここからは instances の方で数える
+        drop(starting);
         // 起動を待つ間にページが読み直されていたら、このシェルの受け手はもういない。
         // 登録の後に見るので、destroy_all とどちらが先でも必ず片付く
         if self.epoch.load(Ordering::SeqCst) != epoch {
